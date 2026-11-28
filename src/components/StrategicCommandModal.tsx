@@ -54,7 +54,9 @@ import {
   UPGRADE_TRADE_OFF_MODULES,
   computeShipComparisonStats,
   type TradeOffModuleId,
+  type WingmanCommandId,
 } from '../world/combatExpansion';
+import { TacticalTheaterMap } from './TacticalTheaterMap';
 
 interface StrategicCommandModalProps {
   hud: EngineHudSnapshot;
@@ -71,6 +73,7 @@ interface StrategicCommandModalProps {
   onChooseDecision: (decisionId: StrategicDecisionDef['id'], choiceId: string) => void;
   onSelectCosmeticLivery: (cosmeticId: string) => void;
   onExchangeCreditsForHangarKit: () => void;
+  onIssueWingmanCommand?: (cmd: WingmanCommandId) => void;
 }
 
 function gradeChipTone(grade: PerformanceGrade): string {
@@ -95,6 +98,7 @@ export const StrategicCommandModal: React.FC<StrategicCommandModalProps> = ({
   onChooseDecision,
   onSelectCosmeticLivery,
   onExchangeCreditsForHangarKit,
+  onIssueWingmanCommand,
 }) => {
   const { campaign, decisionEffects, warMapTab, space } = hud;
   const [mapTrack, setMapTrack] = useState<CampaignTrackId>(
@@ -291,8 +295,21 @@ export const StrategicCommandModal: React.FC<StrategicCommandModalProps> = ({
           </h1>
         </div>
 
-        {/* 2-Tab Navigation */}
+        {/* 3-Tab Tactical Command Navigation */}
         <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="tab-tactical-map"
+            onClick={() => onChangeTab('tactical_map')}
+            className={`min-h-[42px] px-4 py-2 border text-xs font-mono-tabular uppercase tracking-[0.14em] flex items-center gap-1.5 transition-colors cursor-pointer ${
+              warMapTab === 'tactical_map'
+                ? 'bg-[#e6edf5] border-white text-[#05080f] font-semibold'
+                : 'bg-[#070b11] border-slate-700/70 text-slate-300 hover:border-slate-400 hover:text-white'
+            }`}
+          >
+            <Compass className="w-3.5 h-3.5 text-sky-400" />
+            Tactical Theater (2D)
+          </button>
           <button
             type="button"
             data-testid="tab-space-map"
@@ -323,10 +340,10 @@ export const StrategicCommandModal: React.FC<StrategicCommandModalProps> = ({
             type="button"
             aria-label="Return to Active Space Flight"
             onClick={onCloseToCombat}
-            className="min-h-[42px] min-w-[42px] px-3 border border-slate-700/70 bg-[#05080f] text-slate-300 hover:text-white hover:border-slate-400 flex items-center justify-center gap-1.5 text-xs font-mono-tabular uppercase cursor-pointer"
+            className="min-h-[42px] min-w-[42px] px-3.5 border border-sky-400/50 bg-[#0c1a2e] text-sky-200 hover:bg-sky-400 hover:text-[#05080f] flex items-center justify-center gap-1.5 text-xs font-mono-tabular uppercase cursor-pointer transition-colors font-semibold"
           >
             <X className="w-4 h-4" />
-            <span className="hidden sm:inline">Fly</span>
+            <span className="hidden sm:inline">Resume Flight [ESC]</span>
           </button>
         </div>
       </div>
@@ -377,6 +394,17 @@ export const StrategicCommandModal: React.FC<StrategicCommandModalProps> = ({
           )}
         </div>
       </div>
+
+      {/* ===================================================================== */}
+      {/* TAB 0: TACTICAL THEATER — LIVE 2D COMBAT BATTLEFIELD MAP             */}
+      {/* ===================================================================== */}
+      {warMapTab === 'tactical_map' && (
+        <TacticalTheaterMap
+          hud={hud}
+          onCloseToCombat={onCloseToCombat}
+          onIssueWingmanCommand={onIssueWingmanCommand}
+        />
+      )}
 
       {/* ===================================================================== */}
       {/* TAB 1: OPERATIONS, 31-LEVEL SELECTOR, EXTINCTION 10-LEVEL & STAR-CHART */}

@@ -307,3 +307,161 @@ test('Pulse Cannon consecutive hit multiplier rewards disciplined accuracy and c
   assert.ok(computeConsecutiveHitMultiplier('pulse', 4) > 1.15);
   assert.equal(computeConsecutiveHitMultiplier('pulse', 20), 1.3);
 });
+
+test('Precision Aim (mode="off") produces zero aim correction and retains pure manual control', () => {
+  const fwd = { x: 0, y: 0, z: -1 };
+  const targetDir = { x: 0.05, y: 0, z: -0.998 }; // slight offset target
+
+  const res = computeAimDirectionWithAssist({
+    forward: fwd,
+    targetDir,
+    weapon: 'pulse',
+    mode: 'off',
+    distanceMeters: 300,
+  });
+
+  assert.equal(res.assisted, false, 'Precision mode must never assist');
+  assert.equal(res.angularOffsetDeg, 0);
+  assert.equal(res.dir.x, fwd.x);
+  assert.equal(res.dir.y, fwd.y);
+  assert.equal(res.dir.z, fwd.z);
+});
+
+test('Beginner Auto Aim target selection evaluates angular proximity, leads moving targets, and filters invalid targets', async (t) => {
+  const { findBestAutoAimTarget } = await import('./ballistics');
+
+  // 1. Prefers target near reticle over closer but poorly aligned target
+  const candidateCloseMisaligned = {
+    id: 'e_close_off_axis',
+    pos: { x: 80, y: 0, z: -150 }, // ~28° off-center, 170m away
+    vel: { x: 0, y: 0, z: 0 },
+    alive: true,
+  };
+  const candidateFarAligned = {
+    id: 'e_far_aligned',
+    pos: { x: 5, y: 0, z: -350 }, // ~0.8° off-center, 350m away
+    vel: { x: 0, y: 0, z: 0 },
+    alive: true,
+  };
+
+  const selected = findBestAutoAimTarget({
+    shooterPos: { x: 0, y: 0, z: 0 },
+    shooterForward: { x: 0, y: 0, z: -1 },
+    weapon: 'pulse',
+    candidates: [candidateCloseMisaligned, candidateFarAligned],
+  });
+
+  assert.ok(selected !== null);
+  assert.equal(selected.target.id, 'e_far_aligned', 'must prefer reticle alignment over raw distance');
+
+  // 2. Predicts lead position for moving target
+  const movingCandidate = {
+    id: 'e_moving',
+    pos: { x: 0, y: 0, z: -400 },
+    vel: { x: 40, y: 0, z: 0 }, // moving right at 40 m/s
+    alive: true,
+  };
+
+  const leadResult = findBestAutoAimTarget({
+    shooterPos: { x: 0, y: 0, z: 0 },
+    shooterForward: { x: 0, y: 0, z: -1 },
+    weapon: 'pulse',
+    candidates: [movingCandidate],
+  });
+
+  assert.ok(leadResult !== null);
+  assert.ok(leadResult.leadPoint.x > 0, 'lead point must lead ahead in the direction of velocity');
+
+  // 3. Rejects targets behind player
+  const behindCandidate = {
+    id: 'e_behind',
+    pos: { x: 0, y: 0, z: 200 }, // behind player
+    vel: { x: 0, y: 0, z: 0 },
+    alive: true,
+  };
+
+  const behindResult = findBestAutoAimTarget({
+    shooterPos: { x: 0, y: 0, z: 0 },
+    shooterForward: { x: 0, y: 0, z: -1 },
+    weapon: 'pulse',
+    candidates: [behindCandidate],
+  });
+
+  assert.equal(behindResult, null, 'targets behind shooter must be rejected');
+
+  // 4. Rejects destroyed targets
+  const deadCandidate = {
+    id: 'e_dead',
+    pos: { x: 0, y: 0, z: -200 },
+    vel: { x: 0, y: 0, z: 0 },
+    alive: false,
+  };
+
+  const deadResult = findBestAutoAimTarget({
+    shooterPos: { x: 0, y: 0, z: 0 },
+    shooterForward: { x: 0, y: 0, z: -1 },
+    weapon: 'pulse',
+    candidates: [deadCandidate],
+  });
+
+  assert.equal(deadResult, null, 'destroyed targets must be rejected');
+
+  // 5. Rail Cannon assistance is strictly limited compared to Pulse
+  const angleTestTarget = {
+    id: 'e_angle',
+    pos: { x: 45, y: 0, z: -300 }, // ~8.5° angle
+    vel: { x: 0, y: 0, z: 0 },
+    alive: true,
+  };
+
+  // Rail Cannon max assist angle in auto mode is 4.5°
+  const railDir = computeAimDirectionWithAssist({
+    forward: { x: 0, y: 0, z: -1 },
+    targetDir: { x: 45 / 303.3, y: 0, z: -300 / 303.3 },
+    weapon: 'rail_cannon',
+    mode: 'auto',
+    distanceMeters: 300,
+  });
+  // 8.5° > 4.5°, so Rail Cannon rejects assistance at this wide angle
+  assert.equal(railDir.assisted, false, 'Rail Cannon must reject wide assist angles to preserve precision requirement');
+
+  // Pulse Cannon at same 8.5° angle accepts assist (max 9.5° in auto mode)
+  const pulseDir = computeAimDirectionWithAssist({
+    forward: { x: 0, y: 0, z: -1 },
+    targetDir: { x: 45 / 303.3, y: 0, z: -300 / 303.3 },
+    weapon: 'pulse',
+    mode: 'auto',
+    distanceMeters: 300,
+  });
+  assert.equal(pulseDir.assisted, true, 'Pulse Cannon assists within beginner auto cone');
+});
+
+test('Mobile settings and flight settings serialize and deserialize cleanly with auto default and backward compatibility', async (t) => {
+  const { deserializeMobileSettings, serializeMobileSettings, DEFAULT_MOBILE_CONTROL_SETTINGS } = await import('./mobileControls');
+
+  // New save defaults to auto
+  assert.equal(DEFAULT_MOBILE_CONTROL_SETTINGS.aimAssistMode, 'auto');
+
+  // Round-trip with auto mode
+  const jsonAuto = serializeMobileSettings({
+    ...DEFAULT_MOBILE_CONTROL_SETTINGS,
+    aimAssistMode: 'auto',
+  });
+  const restoredAuto = deserializeMobileSettings(jsonAuto);
+  assert.equal(restoredAuto.aimAssistMode, 'auto');
+
+  // Preserves existing saved 'off', 'subtle', and 'standard' modes
+  for (const m of ['off', 'subtle', 'standard'] as const) {
+    const json = serializeMobileSettings({
+      ...DEFAULT_MOBILE_CONTROL_SETTINGS,
+      aimAssistMode: m,
+    });
+    const restored = deserializeMobileSettings(json);
+    assert.equal(restored.aimAssistMode, m, `Saved mode ${m} must be preserved without forced override`);
+  }
+
+  // Legacy save without aimAssistMode falls back to auto safely
+  const legacySave = JSON.stringify({ touchThrottle: 0.8 });
+  const restoredLegacy = deserializeMobileSettings(legacySave);
+  assert.equal(restoredLegacy.aimAssistMode, 'auto');
+});

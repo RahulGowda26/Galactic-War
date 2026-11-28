@@ -214,23 +214,24 @@ export const PauseModal: React.FC<PauseModalProps> = ({
               <div>
                 <div className="flex items-center justify-between gap-2 mb-1.5">
                   <div className="text-[10px] font-mono-tabular uppercase tracking-[0.18em] text-emerald-300">
-                    AIM ASSISTANCE (SKILL-BASED BALLISTICS)
+                    AIM ASSISTANCE MODE
                   </div>
                   <div className="text-[9.5px] font-mono-tabular text-slate-400">
-                    MICRO-BORESIGHT ONLY
+                    PRECISION VS BEGINNER AUTO
                   </div>
                 </div>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   {(
                     [
-                      ['off', 'Off', 'Pure manual aim — zero boresight convergence'],
-                      ['subtle', 'Subtle', 'Default micro-assist (≤1.35° Pulse · 0° Rail)'],
+                      ['off', 'PRECISION AIM', 'Manual control — zero target correction'],
+                      ['subtle', 'Subtle', 'Minimal micro-assist (≤1.35° Pulse · 0° Rail)'],
                       ['standard', 'Standard', 'Gentle boresight convergence (≤2.4° Pulse)'],
+                      ['auto', 'BEGINNER AUTO AIM', 'Auto-tracks valid targets near reticle (Default)'],
                     ] as Array<[AimAssistMode, string, string]>
                   ).map(([mode, label, desc]) => {
                     const currentAim: AimAssistMode =
                       flightSettings.aimAssistMode ??
-                      (flightSettings.gentleAimAssist ? 'subtle' : 'off');
+                      (flightSettings.gentleAimAssist ? 'auto' : 'off');
                     return (
                       <button
                         key={mode}
@@ -242,7 +243,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                             gentleAimAssist: mode !== 'off',
                           })
                         }
-                        className={`min-h-[54px] px-3 py-2 border text-left cursor-pointer ${
+                        className={`min-h-[58px] px-3 py-2 border text-left cursor-pointer transition-colors ${
                           currentAim === mode
                             ? 'bg-emerald-400 border-emerald-200 text-[#05080f]'
                             : 'bg-[#05080f] border-slate-800 text-slate-300 hover:border-slate-500'
@@ -263,7 +264,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                   })}
                 </div>
                 <p className="mt-1.5 text-[10px] text-slate-400 leading-snug">
-                  Ballistic cannons always require aiming, target lead, and range discipline — Aim Assistance never turns cannons into homing weapons.
+                  Precision Aim offers pure manual skill. Beginner Auto Aim assists lead aiming towards enemies in your reticle.
                 </p>
               </div>
 
@@ -512,17 +513,18 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                 <div className="text-[10px] font-mono-tabular uppercase tracking-[0.18em] text-emerald-300 mb-2">
                   TOUCH AIM ASSISTANCE
                 </div>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   {(
                     [
-                      ['off', 'Off'],
+                      ['off', 'Precision'],
                       ['subtle', 'Subtle'],
                       ['standard', 'Standard'],
+                      ['auto', 'Auto (Default)'],
                     ] as Array<[AimAssistMode, string]>
                   ).map(([val, label]) => {
                     const currentAim: AimAssistMode =
                       mobileSettings.aimAssistMode ??
-                      (mobileSettings.gentleAimAssist ? 'subtle' : 'off');
+                      (mobileSettings.gentleAimAssist ? 'auto' : 'off');
                     return (
                       <button
                         key={val}

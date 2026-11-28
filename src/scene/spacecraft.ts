@@ -33,6 +33,7 @@ export interface ValkyrieSpacecraft {
     obstacles?: ReadonlyArray<{ x: number; y: number; z: number; radius: number }>,
     snapCamera?: boolean,
   ) => void;
+  resetCamera?: () => void;
   dispose: () => void;
 }
 
@@ -1798,7 +1799,13 @@ export function buildValkyrieSpacecraft(mats: WorldMaterialLibrary): ValkyrieSpa
   const smoothCamPos = new THREE.Vector3();
   const smoothLookAt = new THREE.Vector3();
   const smoothUp = new THREE.Vector3(0, 1, 0);
+  const smoothCamQuat = new THREE.Quaternion();
+  const tmpCamShake = new THREE.Vector3();
   let camInitialized = false;
+
+  const resetCamera = () => {
+    camInitialized = false;
+  };
 
   const tmpOffset = new THREE.Vector3();
   const tmpTarget = new THREE.Vector3();
@@ -2060,14 +2067,29 @@ export function buildValkyrieSpacecraft(mats: WorldMaterialLibrary): ValkyrieSpa
       camera.position.copy(tmpDesiredPos);
       camera.up.copy(tmpUp);
       camera.lookAt(tmpTarget);
+      smoothCamQuat.copy(tmpShipQuat);
+      smoothCamPos.copy(tmpDesiredPos);
+      smoothLookAt.copy(tmpTarget);
+      smoothUp.copy(tmpUp);
       return;
     }
 
     // Stable Cinematic Third-Person Chase Camera:
-    // Centered along ship centerline without sudden horizontal camera snapping during turns
+    // Strictly centered along ship centerline (X_ndc = 0) across all flight maneuvers, rolls, yawing & strafing
     const pullBack = supercruise ? 23.5 : boosting ? 21.2 : 19.4;
-    const heightOffset = supercruise ? 6.1 : 5.55;
-    tmpOffset.set(sx, heightOffset + sy, pullBack).applyQuaternion(tmpShipQuat);
+    const heightOffset = supercruise ? 5.2 : boosting ? 4.6 : 4.2;
+
+    if (!camInitialized || snapCamera) {
+      smoothCamQuat.copy(tmpShipQuat);
+      camInitialized = true;
+    } else {
+      // Damped slerp gives smooth cinematic trailing behind maneuvers
+      const rotAlpha = 1 - Math.exp(-safeDt * 10.5);
+      smoothCamQuat.slerp(tmpShipQuat, rotAlpha).normalize();
+    }
+
+    // Anchor camera position along ship centerline in smoothed camera frame
+    tmpOffset.set(0, heightOffset, pullBack).applyQuaternion(smoothCamQuat);
     tmpDesiredPos.copy(root.position).add(tmpOffset);
 
     // Smooth asteroid anti-clipping pull-in so chase camera never embeds inside nearby boulders
@@ -2080,28 +2102,25 @@ export function buildValkyrieSpacecraft(mats: WorldMaterialLibrary): ValkyrieSpa
         const dz = tmpDesiredPos.z - obs.z;
         const dSq = dx * dx + dy * dy + dz * dz;
         if (dSq < minClear * minClear) {
-          // Pull camera cleanly forward toward ship silhouette to clear rock surface
+          // Pull camera cleanly forward toward ship silhouette along local centerline
           const pullAlpha = Math.max(0.38, Math.sqrt(dSq) / minClear);
           tmpDesiredPos.lerpVectors(root.position, tmpDesiredPos, pullAlpha);
         }
       }
     }
 
-    tmpTarget.set(0, 2.2, -52).applyQuaternion(tmpShipQuat).add(root.position);
-    tmpUp.set(0, 1, 0).applyQuaternion(tmpShipQuat);
-
-    if (!camInitialized || snapCamera) {
-      smoothCamPos.copy(tmpDesiredPos);
-      smoothLookAt.copy(tmpTarget);
-      smoothUp.copy(tmpUp);
-      camInitialized = true;
-    } else {
-      const posAlpha = 1 - Math.exp(-safeDt * 9.5);
-      const lookAlpha = 1 - Math.exp(-safeDt * 12.0);
-      smoothCamPos.lerp(tmpDesiredPos, posAlpha);
-      smoothLookAt.lerp(tmpTarget, lookAlpha);
-      smoothUp.lerp(tmpUp, posAlpha).normalize();
+    // Controlled impact impulse without sustained lateral drift
+    if (shakeMag > 0.0005) {
+      tmpCamShake.set(sx * 0.35, sy * 0.7, 0).applyQuaternion(smoothCamQuat);
+      tmpDesiredPos.add(tmpCamShake);
     }
+
+    tmpTarget.set(0, -1.3, -52).applyQuaternion(smoothCamQuat).add(root.position);
+    tmpUp.set(0, 1, 0).applyQuaternion(smoothCamQuat);
+
+    smoothCamPos.copy(tmpDesiredPos);
+    smoothLookAt.copy(tmpTarget);
+    smoothUp.copy(tmpUp);
 
     camera.position.copy(smoothCamPos);
     camera.up.copy(smoothUp);
@@ -2146,6 +2165,7 @@ export function buildValkyrieSpacecraft(mats: WorldMaterialLibrary): ValkyrieSpa
     },
     updateVisuals,
     updateCamera,
+    resetCamera,
     dispose: () => {
       for (const g of geos) g.dispose();
       for (const m of localMats) m.dispose();

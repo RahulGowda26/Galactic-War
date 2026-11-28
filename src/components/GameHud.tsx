@@ -1222,42 +1222,183 @@ export const GameHud: React.FC<GameHudProps> = ({
             </button>
           </div>
 
-          {/* Vector Orbital Radar (Hairline rings, zero neon glow) */}
+          {/* Premium Military-Grade Dark Glass Tactical Radar */}
           <div
-            className={`relative rounded-full bg-[#070b11]/72 border border-slate-500/40 overflow-hidden ${
-              isCompactPhone ? 'w-16 h-16' : 'w-24 h-24 md:w-28 md:h-28'
-            }`}
+            data-testid="tactical-radar-instrument"
+            className="flex flex-col items-center gap-1 pointer-events-auto"
           >
-            <svg viewBox="-1 -1 2 2" className="w-full h-full">
-              <circle cx="0" cy="0" r="0.34" fill="none" stroke="rgba(148,163,184,0.18)" strokeWidth="0.018" />
-              <circle cx="0" cy="0" r="0.68" fill="none" stroke="rgba(148,163,184,0.22)" strokeWidth="0.018" />
-              <line x1="-1" y1="0" x2="1" y2="0" stroke="rgba(148,163,184,0.16)" strokeWidth="0.016" />
-              <line x1="0" y1="-1" x2="0" y2="1" stroke="rgba(148,163,184,0.16)" strokeWidth="0.016" />
-              <polygon points="0,-0.12 -0.08,0.08 0.08,0.08" fill="#e6edf5" />
-              {space.radarBlips.slice(0, 36).map((b) => (
-                <circle
-                  key={b.id}
-                  cx={b.x * 0.88}
-                  cy={b.z * 0.88}
-                  r={b.kind === 'capital' ? 0.1 : b.isLocked ? 0.08 : 0.052}
-                  fill={
-                    b.kind === 'capital'
-                      ? '#ef4444'
-                      : b.kind === 'fighter'
-                        ? b.isLocked
-                          ? '#f59e0b'
-                          : '#f87171'
-                        : b.kind === 'friendly'
-                          ? '#7dd3fc'
-                          : b.kind === 'beacon'
-                            ? '#34d399'
-                            : b.kind === 'waypoint'
-                              ? '#fbbf24'
-                              : '#64748b'
-                  }
+            <div
+              onClick={onOpenWarMap}
+              title="Click to open Full Tactical Theater Map [M]"
+              className={`relative rounded-full bg-[#060a12]/90 backdrop-blur-md border border-slate-700/60 shadow-[0_4px_24px_rgba(0,0,0,0.65),inset_0_0_12px_rgba(56,189,248,0.06)] cursor-pointer hover:border-sky-500/50 transition-colors group overflow-hidden ${
+                isCompactPhone ? 'w-20 h-20' : 'w-28 h-28 md:w-32 md:h-32'
+              }`}
+            >
+              <svg viewBox="-1.15 -1.15 2.3 2.3" className="w-full h-full select-none">
+                <defs>
+                  {/* Subtle Forward Sensor Scan Cone Arc Gradient */}
+                  <radialGradient id="sensorConeGrad" cx="0" cy="0" r="1">
+                    <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.16" />
+                    <stop offset="85%" stopColor="#38bdf8" stopOpacity="0.04" />
+                    <stop offset="100%" stopColor="#38bdf8" stopOpacity="0" />
+                  </radialGradient>
+                </defs>
+
+                {/* Outer Glass Bezel Rim */}
+                <circle cx="0" cy="0" r="1.08" fill="none" stroke="rgba(100,116,139,0.3)" strokeWidth="0.024" />
+                <circle cx="0" cy="0" r="1.0" fill="none" stroke="rgba(56,189,248,0.25)" strokeWidth="0.016" />
+
+                {/* Tactical Range Rings (Hairline 33%, 66%, 100%) */}
+                <circle cx="0" cy="0" r="0.33" fill="none" stroke="rgba(148,163,184,0.18)" strokeWidth="0.014" />
+                <circle cx="0" cy="0" r="0.66" fill="none" stroke="rgba(148,163,184,0.22)" strokeWidth="0.014" strokeDasharray="0.06 0.04" />
+                <circle cx="0" cy="0" r="0.94" fill="none" stroke="rgba(148,163,184,0.25)" strokeWidth="0.016" />
+
+                {/* Forward 60° Sensor Cone (Scanning Arc) */}
+                <path d="M 0 0 L -0.52 -0.90 A 1.04 1.04 0 0 1 0.52 -0.90 Z" fill="url(#sensorConeGrad)" />
+
+                {/* Hairline Crosshairs with Center Notch Clearance */}
+                <line x1="-0.94" y1="0" x2="-0.14" y2="0" stroke="rgba(148,163,184,0.22)" strokeWidth="0.012" />
+                <line x1="0.14" y1="0" x2="0.94" y2="0" stroke="rgba(148,163,184,0.22)" strokeWidth="0.012" />
+                <line x1="0" y1="-0.94" x2="0" y2="-0.14" stroke="rgba(148,163,184,0.22)" strokeWidth="0.012" />
+                <line x1="0" y1="0.14" x2="0" y2="0.94" stroke="rgba(148,163,184,0.22)" strokeWidth="0.012" />
+
+                {/* Cardinal Heading Ticks */}
+                <line x1="0" y1="-1.04" x2="0" y2="-0.96" stroke="#38bdf8" strokeWidth="0.024" />
+                <line x1="1.04" y1="0" x2="0.96" y2="0" stroke="rgba(148,163,184,0.5)" strokeWidth="0.016" />
+                <line x1="0" y1="1.04" x2="0" y2="0.96" stroke="rgba(148,163,184,0.5)" strokeWidth="0.016" />
+                <line x1="-1.04" y1="0" x2="-0.96" y2="0" stroke="rgba(148,163,184,0.5)" strokeWidth="0.016" />
+
+                {/* Cardinal Markings */}
+                <text x="0" y="-0.82" textAnchor="middle" fill="#38bdf8" fontSize="0.1" fontFamily="monospace" fontWeight="bold">N</text>
+                <text x="0.84" y="0.035" textAnchor="middle" fill="#64748b" fontSize="0.08" fontFamily="monospace">E</text>
+                <text x="0" y="0.88" textAnchor="middle" fill="#64748b" fontSize="0.08" fontFamily="monospace">S</text>
+                <text x="-0.84" y="0.035" textAnchor="middle" fill="#64748b" fontSize="0.08" fontFamily="monospace">W</text>
+
+                {/* Entity Contacts */}
+                {space.radarBlips.slice(0, 48).map((b) => {
+                  const bx = b.x * 0.88;
+                  const bz = b.z * 0.88;
+                  const elev = b.elevationMeters ?? 0;
+                  const isHigh = elev > 160;
+                  const isLow = elev < -160;
+
+                  return (
+                    <g key={b.id}>
+                      {/* Target Lock Reticle Brackets */}
+                      {b.isLocked && (
+                        <g>
+                          <circle cx={bx} cy={bz} r="0.10" stroke="#f59e0b" strokeWidth="0.018" fill="none" className="animate-pulse" />
+                          <path
+                            d={`M ${bx - 0.08} ${bz - 0.04} L ${bx - 0.08} ${bz - 0.08} L ${bx - 0.04} ${bz - 0.08}
+                                M ${bx + 0.04} ${bz - 0.08} L ${bx + 0.08} ${bz - 0.08} L ${bx + 0.08} ${bz - 0.04}
+                                M ${bx + 0.08} ${bz + 0.04} L ${bx + 0.08} ${bz + 0.08} L ${bx + 0.04} ${bz + 0.08}
+                                M ${bx - 0.04} ${bz + 0.08} L ${bx - 0.08} ${bz + 0.08} L ${bx - 0.08} ${bz + 0.04}`}
+                            stroke="#fbbf24"
+                            strokeWidth="0.02"
+                            fill="none"
+                          />
+                        </g>
+                      )}
+
+                      {/* Elevation Stem indicator for contacts above or below flight plane */}
+                      {isHigh && (
+                        <line x1={bx} y1={bz} x2={bx} y2={bz - 0.05} stroke="#38bdf8" strokeWidth="0.014" />
+                      )}
+                      {isLow && (
+                        <line x1={bx} y1={bz} x2={bx} y2={bz + 0.05} stroke="#64748b" strokeWidth="0.014" />
+                      )}
+
+                      {/* Capital Ship / Extinction Boss / Dreadnought */}
+                      {b.kind === 'capital' || b.subKind === 'boss' ? (
+                        <g>
+                          {/* Alert Halo Ring */}
+                          <circle cx={bx} cy={bz} r="0.11" stroke="#ef4444" strokeWidth="0.016" strokeDasharray="0.03 0.02" fill="none" className="animate-pulse" />
+                          {/* Elongated Warship Silhouette */}
+                          <polygon
+                            points={`${bx},${bz - 0.11} ${bx - 0.06},${bz - 0.04} ${bx - 0.05},${bz + 0.07} ${bx},${bz + 0.04} ${bx + 0.05},${bz + 0.07} ${bx + 0.06},${bz - 0.04}`}
+                            fill="#dc2626"
+                            stroke="#fca5a5"
+                            strokeWidth="0.016"
+                          />
+                        </g>
+                      ) : b.subKind === 'bomber' ? (
+                        /* Bomber: Heavy Threat Orange Wedge */
+                        <polygon
+                          points={`${bx},${bz - 0.07} ${bx - 0.06},${bz + 0.055} ${bx + 0.06},${bz + 0.055}`}
+                          fill="#f97316"
+                          stroke="#fdba74"
+                          strokeWidth="0.016"
+                        />
+                      ) : b.subKind === 'ace' ? (
+                        /* Ace: Crowned Crimson Chevron */
+                        <g>
+                          <circle cx={bx} cy={bz} r="0.08" stroke="#f43f5e" strokeWidth="0.014" fill="none" />
+                          <polygon
+                            points={`${bx},${bz - 0.065} ${bx - 0.05},${bz + 0.045} ${bx},${bz + 0.015} ${bx + 0.05},${bz + 0.045}`}
+                            fill="#ef4444"
+                          />
+                        </g>
+                      ) : b.kind === 'fighter' ? (
+                        /* Standard Hostile Fighter: Sharp Red Diamond */
+                        <polygon
+                          points={`${bx},${bz - 0.05} ${bx - 0.04},${bz} ${bx},${bz + 0.05} ${bx + 0.04},${bz}`}
+                          fill="#f87171"
+                        />
+                      ) : b.subKind === 'carrier' ? (
+                        /* Friendly Flagship / Carrier (CSV Aegis): Large Cyan Silhouette */
+                        <polygon
+                          points={`${bx},${bz - 0.11} ${bx - 0.06},${bz - 0.04} ${bx - 0.05},${bz + 0.07} ${bx},${bz + 0.04} ${bx + 0.05},${bz + 0.07} ${bx + 0.06},${bz - 0.04}`}
+                          fill="#0284c7"
+                          stroke="#7dd3fc"
+                          strokeWidth="0.016"
+                        />
+                      ) : b.subKind === 'wingman' ? (
+                        /* Wingman: Friendly Emerald Chevron */
+                        <polygon
+                          points={`${bx},${bz - 0.06} ${bx - 0.045},${bz + 0.04} ${bx},${bz + 0.015} ${bx + 0.045},${bz + 0.04}`}
+                          fill="#10b981"
+                        />
+                      ) : b.kind === 'friendly' ? (
+                        /* Generic Friendly: Cyan Triangle */
+                        <polygon points={`${bx},${bz - 0.05} ${bx - 0.04},${bz + 0.04} ${bx + 0.04},${bz + 0.04}`} fill="#38bdf8" />
+                      ) : b.kind === 'beacon' || b.kind === 'waypoint' ? (
+                        /* Mission Waypoint / Repair Beacon: Pulsing Emerald / Amber Diamond */
+                        <polygon
+                          points={`${bx},${bz - 0.06} ${bx - 0.05},${bz} ${bx},${bz + 0.06} ${bx + 0.05},${bz}`}
+                          fill={b.kind === 'beacon' ? '#34d399' : '#fbbf24'}
+                          stroke={b.kind === 'beacon' ? '#6ee7b7' : '#fde68a'}
+                          strokeWidth="0.014"
+                        />
+                      ) : (
+                        /* Asteroid / Hazard Pip */
+                        <circle cx={bx} cy={bz} r="0.04" fill="#64748b" opacity="0.75" />
+                      )}
+                    </g>
+                  );
+                })}
+
+                {/* Player Starfighter: Centered Forward Stealth Chevron */}
+                <polygon
+                  points="0,-0.105 -0.065,0.065 0,0.022 0.065,0.065"
+                  fill="#38bdf8"
+                  stroke="#0284c7"
+                  strokeWidth="0.016"
                 />
-              ))}
-            </svg>
+              </svg>
+
+              {/* Sub-surface Dark Glass Sheen */}
+              <div className="absolute inset-0 bg-gradient-to-b from-sky-400/[0.04] via-transparent to-transparent pointer-events-none rounded-full" />
+            </div>
+
+            {/* Quick Tactical Map Button / Telemetry Strip */}
+            <button
+              type="button"
+              onClick={onOpenWarMap}
+              className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#060a12]/80 border border-slate-700/60 hover:border-sky-400/60 text-[9px] font-mono-tabular uppercase tracking-[0.14em] text-slate-300 hover:text-white transition-colors cursor-pointer"
+            >
+              <Navigation className="w-2.5 h-2.5 text-sky-400" />
+              <span>THEATER MAP [M]</span>
+            </button>
           </div>
 
           {/* Dedicated Non-Obstructive Selected Target Edge Panel (Desktop right edge below radar; avoids duplicating active Capital HUD) */}
@@ -1617,7 +1758,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
         )}
 
-        {space.statusToast && !space.collisionWarningBanner && !space.reinforcementBanner && (
+        {space.statusToast && !space.collisionWarningBanner && !space.reinforcementBanner && !space.activeMissionEvent && (
           <div className="avionics-panel border-sky-300/45 px-3 py-1 text-[9.5px] md:text-[10.5px] font-mono-tabular uppercase tracking-[0.1em] text-sky-100 text-center">
             {space.statusToast}
           </div>

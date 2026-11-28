@@ -478,3 +478,221 @@ export function evaluateClosingProximityWarning(
     closingSpeed: 0,
   };
 }
+
+/**
+ * Multi-pass continuous swept collision solver. Prevents a pushed-out ship from
+ * ending up inside an adjacent solid boulder or capital hull segment when scraping corners.
+ */
+export function resolveMultiPassSolidCollision(
+  prevPos: SolidVec3,
+  nextPos: SolidVec3,
+  shipVel: SolidVec3,
+  shipRadius: number,
+  colliders: readonly SolidSphereCollider[],
+  clearanceMargin = 2.4,
+  maxPasses = 3,
+): SweptCollisionHit | null {
+  let primaryHit: SweptCollisionHit | null = null;
+  let curPos = { ...nextPos };
+  let curVel = { ...shipVel };
+
+  for (let pass = 0; pass < maxPasses; pass++) {
+    const startPos = pass === 0 ? prevPos : curPos;
+    const hit = resolveSweptSolidCollision(
+      startPos,
+      curPos,
+      curVel,
+      shipRadius,
+      colliders,
+      clearanceMargin,
+    );
+    if (!hit) break;
+    if (!primaryHit) {
+      primaryHit = hit;
+    } else {
+      const prevHit: SweptCollisionHit = primaryHit;
+      primaryHit = {
+        ...prevHit,
+        resolvedPos: hit.resolvedPos,
+        deflectedVel: hit.deflectedVel,
+        closingSpeed: Math.max(prevHit.closingSpeed, hit.closingSpeed),
+        relativeSpeed: Math.max(prevHit.relativeSpeed, hit.relativeSpeed),
+      };
+    }
+    curPos = hit.resolvedPos;
+    curVel = hit.deflectedVel;
+  }
+
+  return primaryHit;
+}
+
+export interface LocalHullSphereSpec {
+  lx: number;
+  ly: number;
+  lz: number;
+  radius: number;
+}
+
+export const CAPITAL_SHIP_CLASS_SCALES: Record<
+  'frigate' | 'assault_cruiser' | 'heavy_dreadnought' | 'sovereign_flagship',
+  number
+> = {
+  sovereign_flagship: 1.48 * 1.28,
+  heavy_dreadnought: 1.12 * 1.28,
+  assault_cruiser: 0.82 * 1.28,
+  frigate: 0.58 * 1.28,
+};
+
+/**
+ * Transforms an array of object-local bounding spheres into world-space colliders
+ * so elongated spearhead capital ships, motherships, and carriers are solid end-to-end.
+ */
+export function appendOrientedHullSpheres(
+  out: SolidSphereCollider[],
+  params: {
+    idPrefix: string;
+    kind: SolidObstacleKind;
+    origin: SolidVec3;
+    axisX: SolidVec3;
+    axisY: SolidVec3;
+    axisZ: SolidVec3;
+    vel: SolidVec3;
+    mass: number;
+    spheres: readonly LocalHullSphereSpec[];
+  },
+): void {
+  const { idPrefix, kind, origin, axisX, axisY, axisZ, vel, mass, spheres } = params;
+  for (let i = 0; i < spheres.length; i++) {
+    const sp = spheres[i];
+    out.push({
+      id: `${idPrefix}_hull_${i}`,
+      kind,
+      x: origin.x + axisX.x * sp.lx + axisY.x * sp.ly + axisZ.x * sp.lz,
+      y: origin.y + axisX.y * sp.lx + axisY.y * sp.ly + axisZ.y * sp.lz,
+      z: origin.z + axisX.z * sp.lx + axisY.z * sp.ly + axisZ.z * sp.lz,
+      radius: sp.radius,
+      mass,
+      velX: vel.x,
+      velY: vel.y,
+      velZ: vel.z,
+    });
+  }
+}
+
+/**
+ * Generates oriented local hull sphere layout matching the extruded Class A warship geometry
+ * (prow at +620*s through stern at -420*s, lateral sponsons, nacelles, Sovereign spire, & Void Harvester ring).
+ */
+export function getCapitalHullLocalSpheres(params: {
+  shipClass: 'frigate' | 'assault_cruiser' | 'heavy_dreadnought' | 'sovereign_flagship';
+  extinctionBossId?: string | null;
+  harvesterRingAngleRad?: number;
+}): LocalHullSphereSpec[] {
+  const s = CAPITAL_SHIP_CLASS_SCALES[params.shipClass];
+  const spheres: LocalHullSphereSpec[] = [
+    // Spinal prow -> stern hull deck
+    { lx: 0, ly: 10 * s, lz: 545 * s, radius: 46 * s },
+    { lx: 0, ly: 14 * s, lz: 420 * s, radius: 76 * s },
+    { lx: 0, ly: 18 * s, lz: 280 * s, radius: 112 * s },
+    { lx: 0, ly: 22 * s, lz: 130 * s, radius: 146 * s },
+    { lx: 0, ly: 24 * s, lz: -35 * s, radius: 168 * s },
+    { lx: 0, ly: 18 * s, lz: -195 * s, radius: 158 * s },
+    { lx: 0, ly: 12 * s, lz: -345 * s, radius: 124 * s },
+    // Wide port & starboard sponsons + ventral propulsion nacelles
+    { lx: -138 * s, ly: -2 * s, lz: -85 * s, radius: 94 * s },
+    { lx: 138 * s, ly: -2 * s, lz: -85 * s, radius: 94 * s },
+    { lx: -128 * s, ly: -34 * s, lz: -210 * s, radius: 82 * s },
+    { lx: 128 * s, ly: -34 * s, lz: -210 * s, radius: 82 * s },
+    // Upper armored dorsal citadel & command bridge
+    { lx: 0, ly: 76 * s, lz: 25 * s, radius: 82 * s },
+  ];
+
+  if (
+    params.shipClass === 'sovereign_flagship' ||
+    params.extinctionBossId === 'sovereign_extinction'
+  ) {
+    spheres.push(
+      { lx: 0, ly: 122 * s, lz: 40 * s, radius: 122 * s },
+      { lx: 0, ly: 210 * s, lz: -175 * s, radius: 84 * s },
+    );
+  }
+
+  if (
+    params.extinctionBossId === 'siege_breaker' ||
+    params.extinctionBossId === 'iron_revenant'
+  ) {
+    spheres.push(
+      { lx: -96 * s, ly: 12 * s, lz: 425 * s, radius: 66 * s },
+      { lx: 96 * s, ly: 12 * s, lz: 425 * s, radius: 66 * s },
+    );
+  }
+
+  if (params.extinctionBossId === 'void_harvester') {
+    const ringRot = params.harvesterRingAngleRad ?? 0;
+    const ringRadius = 265 * s;
+    for (let i = 0; i < 6; i++) {
+      const ang = ringRot + (i * Math.PI) / 3;
+      spheres.push({
+        lx: Math.cos(ang) * ringRadius,
+        ly: 22 * s + Math.sin(ang) * ringRadius,
+        lz: 75 * s,
+        radius: 56 * s,
+      });
+    }
+  }
+
+  return spheres;
+}
+
+/** Local hull spheres for Friendly Flagship Carrier CSV Aegis (-295m bow to +265m stern, plus bridge). */
+export const FRIENDLY_CARRIER_LOCAL_SPHERES: readonly LocalHullSphereSpec[] = [
+  { lx: 0, ly: 6, lz: -230, radius: 58 },
+  { lx: 0, ly: 10, lz: -115, radius: 78 },
+  { lx: 0, ly: 14, lz: 20, radius: 88 },
+  { lx: 0, ly: 12, lz: 160, radius: 84 },
+  { lx: 22, ly: 68, lz: 125, radius: 58 },
+];
+
+export function getEnemyShipCollisionSpec(input: {
+  shipClass: 'fighter' | 'medium' | 'capital';
+  role: string;
+  isExecutionerBoss?: boolean;
+}): { radius: number; mass: number } {
+  if (input.role === 'disruptor_ship') {
+    return { radius: 19, mass: 125 };
+  }
+  if (input.shipClass === 'medium' || input.role === 'medium_warship') {
+    return { radius: 24, mass: 185 };
+  }
+  if (input.isExecutionerBoss || input.role === 'elite_ace') {
+    return { radius: 15.5, mass: 85 };
+  }
+  if (input.role === 'heavy_fighter' || input.role === 'bomber') {
+    return { radius: 13.5, mass: 70 };
+  }
+  if (input.role === 'hunter_drone') {
+    return { radius: 8.5, mass: 20 };
+  }
+  return { radius: 11.5, mass: 42 };
+}
+
+/**
+ * Computes physical hull/shield ram damage inflicted onto an enemy spacecraft when
+ * the player ship collides with it. Scales with closing speed and player chassis weight.
+ */
+export function computeShipRamDamageToEnemy(input: {
+  shipClass: PlayableShipId;
+  closingSpeed: number;
+  relativeSpeed: number;
+  headOnFactor: number;
+}): number {
+  const effectiveSpeed = Math.max(input.closingSpeed, input.relativeSpeed * 0.45);
+  const chassisMassFactor =
+    input.shipClass === 'heavy_fighter' || input.shipClass === 'strike_bomber'
+      ? 1.28
+      : input.shipClass === 'advanced_prototype'
+        ? 1.15
+        : 0.92;
+  const raw = (12 + effectiveSpeed * 0.46) * (0.45 + input.headOnFactor * 0.75) * chassisMassFactor;
+  return Math.max(10, Math.min(180, Math.round(raw)));
+}

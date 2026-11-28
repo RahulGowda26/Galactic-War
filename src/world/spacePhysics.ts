@@ -24,7 +24,7 @@ export const DEFAULT_FLIGHT_SETTINGS: FlightControlSettings = {
   flightAssist: true,
   autoRollStabilize: true,
   gentleAimAssist: true,
-  aimAssistMode: 'subtle',
+  aimAssistMode: 'auto',
   targetTrackingAssist: false,
   rollOnAD: false,
   cameraShakeMode: 'full',

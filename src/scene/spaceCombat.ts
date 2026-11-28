@@ -99,6 +99,7 @@ import {
   advanceProjectileSegment,
   canLaunchHomingMissile,
   computeAimDirectionWithAssist,
+  findBestAutoAimTarget,
   computeConsecutiveHitMultiplier,
   computeDistanceDamageFalloff,
 } from '../world/ballistics';
@@ -180,6 +181,13 @@ import {
 } from '../world/capitalShipTactics';
 import {
   resolveSweptSolidCollision,
+  resolveMultiPassSolidCollision,
+  appendOrientedHullSpheres,
+  getCapitalHullLocalSpheres,
+  FRIENDLY_CARRIER_LOCAL_SPHERES,
+  CAPITAL_SHIP_CLASS_SCALES,
+  getEnemyShipCollisionSpec,
+  computeShipRamDamageToEnemy,
   computeSolidImpactDamage,
   computePredictiveAsteroidAvoidance,
   evaluateClosingProximityWarning,
@@ -201,8 +209,31 @@ export interface SpaceRadarBlip {
   id: string;
   x: number; // -1..1 (right)
   z: number; // -1..1 (forward = -1, rear = +1)
+  yNorm?: number; // -1..1 (elevation: up = positive, down = negative)
+  elevationMeters?: number; // relative altitude delta in meters
+  distanceMeters: number; // 3D distance in meters
+  bearingDeg: number; // relative bearing from ship nose (-180..180)
   kind: 'fighter' | 'capital' | 'friendly' | 'asteroid' | 'beacon' | 'waypoint';
+  subKind?:
+  | 'interceptor'
+  | 'fighter'
+  | 'bomber'
+  | 'ace'
+  | 'boss'
+  | 'carrier'
+  | 'wingman'
+  | 'standard'
+  | 'hazard'
+  | 'beacon'
+  | 'waypoint';
+  label?: string;
   isLocked?: boolean;
+  hullPct?: number; // 0..100
+  shieldPct?: number; // 0..100
+  worldX: number;
+  worldY: number;
+  worldZ: number;
+  headingRad?: number;
 }
 
 export interface WaypointHudInfo {
@@ -299,6 +330,8 @@ export interface SpaceHudSnapshot {
     timeToImpactSec: number | null;
   } | null;
   // Radar, Non-Obstructive Target Markers & Alerts
+  playerWorldPos: [number, number, number];
+  playerHeadingDeg: number;
   radarBlips: SpaceRadarBlip[];
   enemyHealthMarkers: EnemyHealthBarMarker[];
   targetMarkers: ResolvedTargetMarker[];
@@ -2314,155 +2347,155 @@ export function buildSpaceCombatTheater(
       hangarGroup.add(bayFrame, bayRecess, bayGuideStrip);
       g.add(hangarGroup);
 
-    // 7. Distinct Extinction Mini-Boss & Major-Boss Sculpted Assemblies
-    let harvesterSpinnerGroup: THREE.Group | undefined;
-    let harvesterCoreMeshes: ActiveCapitalShipEntity['harvesterCoreMeshes'];
-    let telegraphBeamMesh: THREE.Mesh | undefined;
+      // 7. Distinct Extinction Mini-Boss & Major-Boss Sculpted Assemblies
+      let harvesterSpinnerGroup: THREE.Group | undefined;
+      let harvesterCoreMeshes: ActiveCapitalShipEntity['harvesterCoreMeshes'];
+      let telegraphBeamMesh: THREE.Mesh | undefined;
 
-    if (extinctionBossId === 'carrier_warden') {
-      // Twin expanded starboard carrier flight deck bay
-      const stbdDeck = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(58 * scale, 36 * scale, 165 * scale)),
-        mats.thrusterNozzleMetal,
-      );
-      stbdDeck.position.set(172 * scale, -2 * scale, -40 * scale);
-      const stbdGlow = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(6 * scale, 4 * scale, 130 * scale)),
-        subsystemAmberAccentMat,
-      );
-      stbdGlow.position.set(200 * scale, -6 * scale, -40 * scale);
-      g.add(stbdDeck, stbdGlow);
-    } else if (extinctionBossId === 'siege_breaker' || extinctionBossId === 'iron_revenant') {
-      // Layered Dreadnought Siege Prow Ram & Reinforced Assault Sponsons
-      for (const s of [-1, 1]) {
-        const prowBlade = new THREE.Mesh(
-          trackGeo(new THREE.BoxGeometry(36 * scale, 54 * scale, 210 * scale)),
-          extinctionBossId === 'iron_revenant' ? mats.dreadnoughtCrimsonHull : mats.alienObsidian,
-        );
-        prowBlade.position.set(s * 96 * scale, 12 * scale, 425 * scale);
-        prowBlade.rotation.y = s * -0.18;
-        g.add(prowBlade);
-      }
-    } else if (extinctionBossId === 'void_harvester') {
-      // Non-human Mechanical Construct: Counter-Rotating Tri-Ring Frame + 3 Independently Destructible Energy Cores
-      harvesterSpinnerGroup = new THREE.Group();
-      harvesterSpinnerGroup.position.set(0, 22 * scale, 75 * scale);
-      const outerHalo = new THREE.Mesh(
-        trackGeo(new THREE.TorusGeometry(285 * scale, 18 * scale, 10, 6)),
-        mats.alienObsidian,
-      );
-      const innerHalo = new THREE.Mesh(
-        trackGeo(new THREE.TorusGeometry(195 * scale, 12 * scale, 8, 8)),
-        subsystemCyanCoilMat,
-      );
-      harvesterSpinnerGroup.add(outerHalo, innerHalo);
-
-      const coreMat = trackMat(
-        new THREE.MeshStandardMaterial({
-          color: 0x22d3ee,
-          emissive: 0x06b6d4,
-          emissiveIntensity: 1.45,
-          roughness: 0.18,
-          metalness: 0.4,
-        }),
-      );
-      const coreIds: HarvesterEnergyCoreState['id'][] = ['core_alpha', 'core_beta', 'core_gamma'];
-      harvesterCoreMeshes = coreIds.map((cid, idx) => {
-        const ang = (idx * Math.PI * 2) / 3;
-        const cg = new THREE.Group();
-        cg.position.set(Math.cos(ang) * 265 * scale, Math.sin(ang) * 265 * scale, 0);
-        const pylonHousing = new THREE.Mesh(
-          trackGeo(new THREE.OctahedronGeometry(42 * scale, 0)),
+      if (extinctionBossId === 'carrier_warden') {
+        // Twin expanded starboard carrier flight deck bay
+        const stbdDeck = new THREE.Mesh(
+          trackGeo(new THREE.BoxGeometry(58 * scale, 36 * scale, 165 * scale)),
           mats.thrusterNozzleMetal,
         );
-        const coreOrb = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(28 * scale, 14, 14)), coreMat);
-        const cageRing = new THREE.Mesh(
-          trackGeo(new THREE.TorusGeometry(46 * scale, 4.5 * scale, 8, 16)),
+        stbdDeck.position.set(172 * scale, -2 * scale, -40 * scale);
+        const stbdGlow = new THREE.Mesh(
+          trackGeo(new THREE.BoxGeometry(6 * scale, 4 * scale, 130 * scale)),
           subsystemAmberAccentMat,
         );
-        cg.add(pylonHousing, coreOrb, cageRing);
-        harvesterSpinnerGroup!.add(cg);
-        return { id: cid, group: cg, coreMesh: coreOrb };
-      });
-      g.add(harvesterSpinnerGroup);
-    } else if (extinctionBossId === 'sovereign_extinction') {
-      // Omega Mothership Citadel dorsal crown spire & molten nova core
-      const crownRing = new THREE.Mesh(
-        trackGeo(new THREE.TorusGeometry(185 * scale, 14 * scale, 10, 24)),
-        mats.dreadnoughtCrimsonHull,
-      );
-      crownRing.rotation.x = Math.PI / 2;
-      crownRing.position.set(0, 115 * scale, 40 * scale);
-      const spire = new THREE.Mesh(
-        trackGeo(new THREE.ConeGeometry(42 * scale, 220 * scale, 8)),
-        mats.alienObsidian,
-      );
-      spire.position.set(0, 225 * scale, -180 * scale);
-      g.add(crownRing, spire);
-    }
+        stbdGlow.position.set(200 * scale, -6 * scale, -40 * scale);
+        g.add(stbdDeck, stbdGlow);
+      } else if (extinctionBossId === 'siege_breaker' || extinctionBossId === 'iron_revenant') {
+        // Layered Dreadnought Siege Prow Ram & Reinforced Assault Sponsons
+        for (const s of [-1, 1]) {
+          const prowBlade = new THREE.Mesh(
+            trackGeo(new THREE.BoxGeometry(36 * scale, 54 * scale, 210 * scale)),
+            extinctionBossId === 'iron_revenant' ? mats.dreadnoughtCrimsonHull : mats.alienObsidian,
+          );
+          prowBlade.position.set(s * 96 * scale, 12 * scale, 425 * scale);
+          prowBlade.rotation.y = s * -0.18;
+          g.add(prowBlade);
+        }
+      } else if (extinctionBossId === 'void_harvester') {
+        // Non-human Mechanical Construct: Counter-Rotating Tri-Ring Frame + 3 Independently Destructible Energy Cores
+        harvesterSpinnerGroup = new THREE.Group();
+        harvesterSpinnerGroup.position.set(0, 22 * scale, 75 * scale);
+        const outerHalo = new THREE.Mesh(
+          trackGeo(new THREE.TorusGeometry(285 * scale, 18 * scale, 10, 6)),
+          mats.alienObsidian,
+        );
+        const innerHalo = new THREE.Mesh(
+          trackGeo(new THREE.TorusGeometry(195 * scale, 12 * scale, 8, 8)),
+          subsystemCyanCoilMat,
+        );
+        harvesterSpinnerGroup.add(outerHalo, innerHalo);
 
-    if (extinctionBossId && extinctionBossId !== 'executioner') {
-      const beamMat = trackMat(
-        new THREE.MeshBasicMaterial({
-          color: extinctionBossId === 'void_harvester' ? 0x38bdf8 : 0xff3b1f,
-          transparent: true,
-          opacity: 0.52,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        }),
-      );
-      const beamGeo = trackGeo(new THREE.CylinderGeometry(3.2 * scale, 11 * scale, 1900, 10, 1, true));
-      beamGeo.rotateX(Math.PI / 2);
-      beamGeo.translate(0, 0, 950);
-      telegraphBeamMesh = new THREE.Mesh(beamGeo, beamMat);
-      telegraphBeamMesh.position.set(0, 24 * scale, 460 * scale);
-      telegraphBeamMesh.visible = false;
-      g.add(telegraphBeamMesh);
-    }
+        const coreMat = trackMat(
+          new THREE.MeshStandardMaterial({
+            color: 0x22d3ee,
+            emissive: 0x06b6d4,
+            emissiveIntensity: 1.45,
+            roughness: 0.18,
+            metalness: 0.4,
+          }),
+        );
+        const coreIds: HarvesterEnergyCoreState['id'][] = ['core_alpha', 'core_beta', 'core_gamma'];
+        harvesterCoreMeshes = coreIds.map((cid, idx) => {
+          const ang = (idx * Math.PI * 2) / 3;
+          const cg = new THREE.Group();
+          cg.position.set(Math.cos(ang) * 265 * scale, Math.sin(ang) * 265 * scale, 0);
+          const pylonHousing = new THREE.Mesh(
+            trackGeo(new THREE.OctahedronGeometry(42 * scale, 0)),
+            mats.thrusterNozzleMetal,
+          );
+          const coreOrb = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(28 * scale, 14, 14)), coreMat);
+          const cageRing = new THREE.Mesh(
+            trackGeo(new THREE.TorusGeometry(46 * scale, 4.5 * scale, 8, 16)),
+            subsystemAmberAccentMat,
+          );
+          cg.add(pylonHousing, coreOrb, cageRing);
+          harvesterSpinnerGroup!.add(cg);
+          return { id: cid, group: cg, coreMesh: coreOrb };
+        });
+        g.add(harvesterSpinnerGroup);
+      } else if (extinctionBossId === 'sovereign_extinction') {
+        // Omega Mothership Citadel dorsal crown spire & molten nova core
+        const crownRing = new THREE.Mesh(
+          trackGeo(new THREE.TorusGeometry(185 * scale, 14 * scale, 10, 24)),
+          mats.dreadnoughtCrimsonHull,
+        );
+        crownRing.rotation.x = Math.PI / 2;
+        crownRing.position.set(0, 115 * scale, 40 * scale);
+        const spire = new THREE.Mesh(
+          trackGeo(new THREE.ConeGeometry(42 * scale, 220 * scale, 8)),
+          mats.alienObsidian,
+        );
+        spire.position.set(0, 225 * scale, -180 * scale);
+        g.add(crownRing, spire);
+      }
 
-    g.position.copy(spawnPos);
-    g.rotation.set(0.04, 0.34, -0.03);
-    sectorDynamicGroup.add(g);
+      if (extinctionBossId && extinctionBossId !== 'executioner') {
+        const beamMat = trackMat(
+          new THREE.MeshBasicMaterial({
+            color: extinctionBossId === 'void_harvester' ? 0x38bdf8 : 0xff3b1f,
+            transparent: true,
+            opacity: 0.52,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          }),
+        );
+        const beamGeo = trackGeo(new THREE.CylinderGeometry(3.2 * scale, 11 * scale, 1900, 10, 1, true));
+        beamGeo.rotateX(Math.PI / 2);
+        beamGeo.translate(0, 0, 950);
+        telegraphBeamMesh = new THREE.Mesh(beamGeo, beamMat);
+        telegraphBeamMesh.position.set(0, 24 * scale, 460 * scale);
+        telegraphBeamMesh.visible = false;
+        g.add(telegraphBeamMesh);
+      }
 
-    const status =
-      existingStatus ??
-      createCapitalShipStatus(
-        `cap_${shipClass}_${Date.now()}`,
-        name,
-        shipClass,
-        shieldReductionPct,
-      );
+      g.position.copy(spawnPos);
+      g.rotation.set(0.04, 0.34, -0.03);
+      sectorDynamicGroup.add(g);
 
-    const helm = createCapitalHelmState(shipClass, { x: spawnPos.x, y: spawnPos.y, z: spawnPos.z });
-    const escortSquadronPlan = createEscortSquadronPlan(shipClass);
+      const status =
+        existingStatus ??
+        createCapitalShipStatus(
+          `cap_${shipClass}_${Date.now()}`,
+          name,
+          shipClass,
+          shieldReductionPct,
+        );
 
-    return {
-      root: g,
-      status,
-      pos: spawnPos.clone(),
-      subsystemMeshes: {
-        shields: shieldGroup,
-        weapons: weaponGroup,
-        engines: engineGroup,
-        comms: commsGroup,
-        hangar: hangarGroup,
-      },
-      bridgeMesh: bridgeGroup,
-      damageFireTimer: 0.4,
-      lastHitAge: 99,
-      destroyedFlashTimer: 0,
-      turretCooldown: 2.2,
-      reinforceCooldown: 18,
-      helm,
-      criticalCountdown: null,
-      escortSquadronPlan,
-      escortEnemyIds: [],
-      reinforcementWavesLaunched: 0,
-      extinctionBossId,
-      harvesterSpinnerGroup,
-      harvesterCoreMeshes,
-      telegraphBeamMesh,
-    };
+      const helm = createCapitalHelmState(shipClass, { x: spawnPos.x, y: spawnPos.y, z: spawnPos.z });
+      const escortSquadronPlan = createEscortSquadronPlan(shipClass);
+
+      return {
+        root: g,
+        status,
+        pos: spawnPos.clone(),
+        subsystemMeshes: {
+          shields: shieldGroup,
+          weapons: weaponGroup,
+          engines: engineGroup,
+          comms: commsGroup,
+          hangar: hangarGroup,
+        },
+        bridgeMesh: bridgeGroup,
+        damageFireTimer: 0.4,
+        lastHitAge: 99,
+        destroyedFlashTimer: 0,
+        turretCooldown: 2.2,
+        reinforceCooldown: 18,
+        helm,
+        criticalCountdown: null,
+        escortSquadronPlan,
+        escortEnemyIds: [],
+        reinforcementWavesLaunched: 0,
+        extinctionBossId,
+        harvesterSpinnerGroup,
+        harvesterCoreMeshes,
+        telegraphBeamMesh,
+      };
     } finally {
       trackingSectorGeos = prevTrack;
     }
@@ -2503,6 +2536,7 @@ export function buildSpaceCombatTheater(
   scenicBeltGroup.name = 'ScenicAsteroidBelts';
   asteroidGroup.add(scenicBeltGroup);
   let scenicBeltMeshes: THREE.InstancedMesh[] = [];
+  let scenicBeltColliders: SpatialObstacleRef[] = [];
 
   const asteroids: AsteroidHazard[] = [];
   const enemies: EnemyStarfighter[] = [];
@@ -2598,7 +2632,7 @@ export function buildSpaceCombatTheater(
     trackingSectorGeos = true;
     try {
       const g = new THREE.Group();
-    const isExec = Boolean(extra?.isExecutionerBoss);
+      const isExec = Boolean(extra?.isExecutionerBoss);
 
       const addFighterThruster = (x: number, y: number, z: number, sc = 1.0) => {
         const noz = new THREE.Mesh(enemyNozzleBellGeo, mats.thrusterNozzleMetal);
@@ -3080,282 +3114,282 @@ export function buildSpaceCombatTheater(
 
         addFighterThruster(0, 0, 4.45, 0.94);
       } else if (role === 'phantom_interceptor') {
-      // Extinction Archetype 1: Stealth needle-wing Phantom with fadeable cloak materials
-      const cloakHullMat = trackMat(
-        new THREE.MeshStandardMaterial({
-          color: 0x1e2436,
-          emissive: 0x312e81,
-          emissiveIntensity: 0.35,
-          metalness: 0.85,
-          roughness: 0.25,
-          transparent: true,
-          opacity: 0.2,
-        }),
-      );
-      const cloakWingMat = trackMat(
-        new THREE.MeshStandardMaterial({
-          color: 0x312e81,
-          emissive: 0x6366f1,
-          emissiveIntensity: 0.42,
-          metalness: 0.82,
-          roughness: 0.28,
-          transparent: true,
-          opacity: 0.22,
-        }),
-      );
-      g.userData.cloakMaterials = [cloakHullMat, cloakWingMat];
-
-      const pBody = new THREE.Mesh(
-        trackGeo(
-          createEnemyLoftedFuselage(
-            [
-              { z: -8.6, halfWidth: 0.08, topY: 0.06, bottomY: -0.06, chineY: 0 },
-              { z: -4.4, halfWidth: 0.72, topY: 0.48, bottomY: -0.34, chineY: 0.04 },
-              { z: 0.2, halfWidth: 1.25, topY: 0.72, bottomY: -0.48, chineY: 0.06 },
-              { z: 4.5, halfWidth: 0.84, topY: 0.46, bottomY: -0.36, chineY: 0.03 },
-            ],
-            0.22,
-          ),
-        ),
-        cloakHullMat,
-      );
-      g.add(pBody);
-
-      for (const s of [-1, 1]) {
-        const razorWing = new THREE.Mesh(
-          trackGeo(
-            createExtrudedHullPlate(
-              [
-                [0, -1.6],
-                [5.9, -4.2],
-                [4.6, 1.4],
-                [0, 1.8],
-              ],
-              0.16,
-              0.04,
-              0.04,
-              2.2,
-              false,
-            ),
-          ),
-          cloakWingMat,
-        );
-        razorWing.position.set(s * 0.9, 0.0, 0.1);
-        if (s < 0) razorWing.scale.x = -1;
-        g.add(razorWing);
-      }
-      addFighterThruster(0, 0, 4.65, 0.96);
-    } else if (role === 'hunter_drone') {
-      // Extinction Archetype 2: Compact tri-blade autonomous Swarm Hunter Drone
-      const chassis = new THREE.Mesh(
-        trackGeo(new THREE.OctahedronGeometry(1.45, 0)),
-        mats.alienObsidian,
-      );
-      chassis.scale.set(1.0, 0.72, 1.85);
-      g.add(chassis);
-
-      const eyeSensor = new THREE.Mesh(
-        trackGeo(new THREE.SphereGeometry(0.45, 10, 10)),
-        subsystemAmberAccentMat,
-      );
-      eyeSensor.position.set(0, 0.12, -2.05);
-      g.add(eyeSensor);
-
-      const bladeGeo = trackGeo(
-        createExtrudedHullPlate(
-          [
-            [0, -1.2],
-            [3.2, 0.8],
-            [2.4, 2.2],
-            [0, 1.2],
-          ],
-          0.14,
-          0.03,
-          0.03,
-          1.6,
-          false,
-        ),
-      );
-      for (let b = 0; b < 3; b++) {
-        const blade = new THREE.Mesh(bladeGeo, mats.dreadnoughtCrimsonHull);
-        const pivot = new THREE.Group();
-        pivot.rotation.z = (b * Math.PI * 2) / 3;
-        blade.position.set(0.65, 0, 0.25);
-        pivot.add(blade);
-        g.add(pivot);
-      }
-      addFighterThruster(0, 0, 2.5, 0.72);
-    } else if (role === 'disruptor_ship') {
-      // Extinction Archetype 3: Electronic Warfare Twin-Boom Disruptor Gunboat
-      const hull = new THREE.Mesh(
-        trackGeo(
-          createEnemyLoftedFuselage(
-            [
-              { z: -9.5, halfWidth: 1.1, topY: 0.55, bottomY: -0.55, chineY: 0 },
-              { z: -3.2, halfWidth: 3.6, topY: 1.65, bottomY: -1.45, chineY: 0.1 },
-              { z: 4.4, halfWidth: 3.8, topY: 1.75, bottomY: -1.5, chineY: 0.1 },
-              { z: 9.2, halfWidth: 2.2, topY: 1.05, bottomY: -0.95, chineY: 0.05 },
-            ],
-            0.16,
-          ),
-        ),
-        mats.enemyWarshipArmor,
-      );
-      g.add(hull);
-      addSculptedCanopy(-6.2, -3.5, -0.4, 1.25, 1.35, 2.15);
-
-      const ewRing = new THREE.Group();
-      ewRing.position.set(0, 0.2, 0.4);
-      const outerTorus = new THREE.Mesh(
-        trackGeo(new THREE.TorusGeometry(5.6, 0.36, 10, 24)),
-        subsystemCyanCoilMat,
-      );
-      const innerTorus = new THREE.Mesh(
-        trackGeo(new THREE.TorusGeometry(4.1, 0.24, 8, 20)),
-        subsystemAmberAccentMat,
-      );
-      innerTorus.rotation.y = Math.PI / 2;
-      ewRing.add(outerTorus, innerTorus);
-      g.add(ewRing);
-      g.userData.disruptorRingMesh = ewRing;
-
-      for (const s of [-1, 1]) {
-        const pylon = new THREE.Mesh(
-          trackGeo(new THREE.BoxGeometry(1.1, 0.9, 11.5)),
-          mats.alienObsidian,
-        );
-        pylon.position.set(s * 4.4, 0, 0.2);
-        g.add(pylon);
-        addFighterThruster(s * 2.2, 0, 9.4, 1.35);
-      }
-      g.scale.setScalar(1.48);
-      return g;
-    } else {
-      // elite_ace / Executioner Mini-Boss: Forward-swept Sovereign predator delta
-      const bodyGeo = trackGeo(
-        createEnemyLoftedFuselage(
-          [
-            { z: -7.8, halfWidth: 0.16, topY: 0.1, bottomY: -0.12, chineY: 0 },
-            { z: -3.6, halfWidth: 1.26, topY: 0.76, bottomY: -0.58, chineY: 0.06 },
-            { z: 0.8, halfWidth: 1.96, topY: 1.04, bottomY: -0.74, chineY: 0.08 },
-            { z: 4.8, halfWidth: 1.24, topY: 0.66, bottomY: -0.54, chineY: 0.04 },
-          ],
-          0.2,
-        ),
-      );
-      g.add(new THREE.Mesh(bodyGeo, mats.dreadnoughtCrimsonHull));
-      addSculptedCanopy(-3.6, -1.7, 0.5, 0.78, 0.72, 1.42);
-
-      for (const s of [-1, 1]) {
-        const fwdBlade = new THREE.Mesh(
-          trackGeo(
-            createExtrudedHullPlate(
-              [
-                [0, 2.2],
-                [6.4, -3.5],
-                [5.5, -4.9],
-                [0, -0.7],
-              ],
-              0.26,
-              0.06,
-              0.05,
-              2.2,
-              false,
-            ),
-          ),
-          mats.alienObsidian,
-        );
-        fwdBlade.position.set(s * 1.42, 0.0, 0.1);
-        if (s < 0) fwdBlade.scale.x = -1;
-        g.add(fwdBlade);
-
-        const fin = new THREE.Mesh(sweptFinGeo, mats.dreadnoughtCrimsonHull);
-        fin.scale.setScalar(1.22);
-        fin.rotation.z = Math.PI / 2 + s * -0.4;
-        fin.position.set(s * 1.82, 1.25, 3.15);
-        g.add(fin);
-
-        const gun = new THREE.Mesh(gunBarrelGeo, mats.weaponGunmetal);
-        gun.position.set(s * 1.45, -0.24, -4.2);
-        g.add(gun);
-
-        addFighterThruster(s * 0.92, 0.04, 4.9, 1.08);
-      }
-
-      // Bespoke Legendary Ace / Executioner Mini-Boss sculpted crown-blades & heraldic accent trim
-      if (legendaryDef || isExec) {
-        const legendTrimMat = trackMat(
+        // Extinction Archetype 1: Stealth needle-wing Phantom with fadeable cloak materials
+        const cloakHullMat = trackMat(
           new THREE.MeshStandardMaterial({
-            color: legendaryDef ? legendaryDef.accentHex : 0xf43f5e,
-            emissive: legendaryDef ? legendaryDef.trimHex : 0xfbbf24,
-            emissiveIntensity: 0.48,
-            metalness: 0.82,
-            roughness: 0.24,
+            color: 0x1e2436,
+            emissive: 0x312e81,
+            emissiveIntensity: 0.35,
+            metalness: 0.85,
+            roughness: 0.25,
+            transparent: true,
+            opacity: 0.2,
           }),
         );
-        const dorsalCrest = new THREE.Mesh(
+        const cloakWingMat = trackMat(
+          new THREE.MeshStandardMaterial({
+            color: 0x312e81,
+            emissive: 0x6366f1,
+            emissiveIntensity: 0.42,
+            metalness: 0.82,
+            roughness: 0.28,
+            transparent: true,
+            opacity: 0.22,
+          }),
+        );
+        g.userData.cloakMaterials = [cloakHullMat, cloakWingMat];
+
+        const pBody = new THREE.Mesh(
           trackGeo(
-            createExtrudedHullPlate(
+            createEnemyLoftedFuselage(
               [
-                [0, -4.4],
-                [0.45, -1.0],
-                [0.55, 3.8],
-                [0, 4.6],
-                [-0.55, 3.8],
-                [-0.45, -1.0],
+                { z: -8.6, halfWidth: 0.08, topY: 0.06, bottomY: -0.06, chineY: 0 },
+                { z: -4.4, halfWidth: 0.72, topY: 0.48, bottomY: -0.34, chineY: 0.04 },
+                { z: 0.2, halfWidth: 1.25, topY: 0.72, bottomY: -0.48, chineY: 0.06 },
+                { z: 4.5, halfWidth: 0.84, topY: 0.46, bottomY: -0.36, chineY: 0.03 },
               ],
-              0.42,
-              0.08,
-              0.06,
-              1.6,
-              false,
+              0.22,
             ),
           ),
-          legendTrimMat,
+          cloakHullMat,
         );
-        dorsalCrest.position.set(0, 1.38, 0.2);
-        g.add(dorsalCrest);
+        g.add(pBody);
 
         for (const s of [-1, 1]) {
-          const wingTipBlade = new THREE.Mesh(
+          const razorWing = new THREE.Mesh(
             trackGeo(
               createExtrudedHullPlate(
                 [
-                  [0, -2.6],
-                  [2.2, -5.8],
-                  [1.4, -1.2],
-                  [0, 1.2],
+                  [0, -1.6],
+                  [5.9, -4.2],
+                  [4.6, 1.4],
+                  [0, 1.8],
                 ],
-                0.22,
+                0.16,
                 0.04,
                 0.04,
-                1.4,
+                2.2,
+                false,
+              ),
+            ),
+            cloakWingMat,
+          );
+          razorWing.position.set(s * 0.9, 0.0, 0.1);
+          if (s < 0) razorWing.scale.x = -1;
+          g.add(razorWing);
+        }
+        addFighterThruster(0, 0, 4.65, 0.96);
+      } else if (role === 'hunter_drone') {
+        // Extinction Archetype 2: Compact tri-blade autonomous Swarm Hunter Drone
+        const chassis = new THREE.Mesh(
+          trackGeo(new THREE.OctahedronGeometry(1.45, 0)),
+          mats.alienObsidian,
+        );
+        chassis.scale.set(1.0, 0.72, 1.85);
+        g.add(chassis);
+
+        const eyeSensor = new THREE.Mesh(
+          trackGeo(new THREE.SphereGeometry(0.45, 10, 10)),
+          subsystemAmberAccentMat,
+        );
+        eyeSensor.position.set(0, 0.12, -2.05);
+        g.add(eyeSensor);
+
+        const bladeGeo = trackGeo(
+          createExtrudedHullPlate(
+            [
+              [0, -1.2],
+              [3.2, 0.8],
+              [2.4, 2.2],
+              [0, 1.2],
+            ],
+            0.14,
+            0.03,
+            0.03,
+            1.6,
+            false,
+          ),
+        );
+        for (let b = 0; b < 3; b++) {
+          const blade = new THREE.Mesh(bladeGeo, mats.dreadnoughtCrimsonHull);
+          const pivot = new THREE.Group();
+          pivot.rotation.z = (b * Math.PI * 2) / 3;
+          blade.position.set(0.65, 0, 0.25);
+          pivot.add(blade);
+          g.add(pivot);
+        }
+        addFighterThruster(0, 0, 2.5, 0.72);
+      } else if (role === 'disruptor_ship') {
+        // Extinction Archetype 3: Electronic Warfare Twin-Boom Disruptor Gunboat
+        const hull = new THREE.Mesh(
+          trackGeo(
+            createEnemyLoftedFuselage(
+              [
+                { z: -9.5, halfWidth: 1.1, topY: 0.55, bottomY: -0.55, chineY: 0 },
+                { z: -3.2, halfWidth: 3.6, topY: 1.65, bottomY: -1.45, chineY: 0.1 },
+                { z: 4.4, halfWidth: 3.8, topY: 1.75, bottomY: -1.5, chineY: 0.1 },
+                { z: 9.2, halfWidth: 2.2, topY: 1.05, bottomY: -0.95, chineY: 0.05 },
+              ],
+              0.16,
+            ),
+          ),
+          mats.enemyWarshipArmor,
+        );
+        g.add(hull);
+        addSculptedCanopy(-6.2, -3.5, -0.4, 1.25, 1.35, 2.15);
+
+        const ewRing = new THREE.Group();
+        ewRing.position.set(0, 0.2, 0.4);
+        const outerTorus = new THREE.Mesh(
+          trackGeo(new THREE.TorusGeometry(5.6, 0.36, 10, 24)),
+          subsystemCyanCoilMat,
+        );
+        const innerTorus = new THREE.Mesh(
+          trackGeo(new THREE.TorusGeometry(4.1, 0.24, 8, 20)),
+          subsystemAmberAccentMat,
+        );
+        innerTorus.rotation.y = Math.PI / 2;
+        ewRing.add(outerTorus, innerTorus);
+        g.add(ewRing);
+        g.userData.disruptorRingMesh = ewRing;
+
+        for (const s of [-1, 1]) {
+          const pylon = new THREE.Mesh(
+            trackGeo(new THREE.BoxGeometry(1.1, 0.9, 11.5)),
+            mats.alienObsidian,
+          );
+          pylon.position.set(s * 4.4, 0, 0.2);
+          g.add(pylon);
+          addFighterThruster(s * 2.2, 0, 9.4, 1.35);
+        }
+        g.scale.setScalar(1.48);
+        return g;
+      } else {
+        // elite_ace / Executioner Mini-Boss: Forward-swept Sovereign predator delta
+        const bodyGeo = trackGeo(
+          createEnemyLoftedFuselage(
+            [
+              { z: -7.8, halfWidth: 0.16, topY: 0.1, bottomY: -0.12, chineY: 0 },
+              { z: -3.6, halfWidth: 1.26, topY: 0.76, bottomY: -0.58, chineY: 0.06 },
+              { z: 0.8, halfWidth: 1.96, topY: 1.04, bottomY: -0.74, chineY: 0.08 },
+              { z: 4.8, halfWidth: 1.24, topY: 0.66, bottomY: -0.54, chineY: 0.04 },
+            ],
+            0.2,
+          ),
+        );
+        g.add(new THREE.Mesh(bodyGeo, mats.dreadnoughtCrimsonHull));
+        addSculptedCanopy(-3.6, -1.7, 0.5, 0.78, 0.72, 1.42);
+
+        for (const s of [-1, 1]) {
+          const fwdBlade = new THREE.Mesh(
+            trackGeo(
+              createExtrudedHullPlate(
+                [
+                  [0, 2.2],
+                  [6.4, -3.5],
+                  [5.5, -4.9],
+                  [0, -0.7],
+                ],
+                0.26,
+                0.06,
+                0.05,
+                2.2,
+                false,
+              ),
+            ),
+            mats.alienObsidian,
+          );
+          fwdBlade.position.set(s * 1.42, 0.0, 0.1);
+          if (s < 0) fwdBlade.scale.x = -1;
+          g.add(fwdBlade);
+
+          const fin = new THREE.Mesh(sweptFinGeo, mats.dreadnoughtCrimsonHull);
+          fin.scale.setScalar(1.22);
+          fin.rotation.z = Math.PI / 2 + s * -0.4;
+          fin.position.set(s * 1.82, 1.25, 3.15);
+          g.add(fin);
+
+          const gun = new THREE.Mesh(gunBarrelGeo, mats.weaponGunmetal);
+          gun.position.set(s * 1.45, -0.24, -4.2);
+          g.add(gun);
+
+          addFighterThruster(s * 0.92, 0.04, 4.9, 1.08);
+        }
+
+        // Bespoke Legendary Ace / Executioner Mini-Boss sculpted crown-blades & heraldic accent trim
+        if (legendaryDef || isExec) {
+          const legendTrimMat = trackMat(
+            new THREE.MeshStandardMaterial({
+              color: legendaryDef ? legendaryDef.accentHex : 0xf43f5e,
+              emissive: legendaryDef ? legendaryDef.trimHex : 0xfbbf24,
+              emissiveIntensity: 0.48,
+              metalness: 0.82,
+              roughness: 0.24,
+            }),
+          );
+          const dorsalCrest = new THREE.Mesh(
+            trackGeo(
+              createExtrudedHullPlate(
+                [
+                  [0, -4.4],
+                  [0.45, -1.0],
+                  [0.55, 3.8],
+                  [0, 4.6],
+                  [-0.55, 3.8],
+                  [-0.45, -1.0],
+                ],
+                0.42,
+                0.08,
+                0.06,
+                1.6,
                 false,
               ),
             ),
             legendTrimMat,
           );
-          wingTipBlade.position.set(s * 6.8, 0.14, -2.1);
-          if (s < 0) wingTipBlade.scale.x = -1;
-          g.add(wingTipBlade);
+          dorsalCrest.position.set(0, 1.38, 0.2);
+          g.add(dorsalCrest);
+
+          for (const s of [-1, 1]) {
+            const wingTipBlade = new THREE.Mesh(
+              trackGeo(
+                createExtrudedHullPlate(
+                  [
+                    [0, -2.6],
+                    [2.2, -5.8],
+                    [1.4, -1.2],
+                    [0, 1.2],
+                  ],
+                  0.22,
+                  0.04,
+                  0.04,
+                  1.4,
+                  false,
+                ),
+              ),
+              legendTrimMat,
+            );
+            wingTipBlade.position.set(s * 6.8, 0.14, -2.1);
+            if (s < 0) wingTipBlade.scale.x = -1;
+            g.add(wingTipBlade);
+          }
         }
       }
-    }
 
-    // Scale enemy silhouettes cleanly so fighters, drones & aces are unmistakably readable during combat
-    const visualScale = isExec
-      ? 2.16
-      : legendaryDef
-        ? 1.88
-        : role === 'elite_ace'
-          ? 1.82
-          : role === 'hunter_drone'
-            ? 1.24
-            : role === 'phantom_interceptor'
-              ? 1.68
-              : 1.65;
-    g.scale.setScalar(visualScale);
-    return g;
+      // Scale enemy silhouettes cleanly so fighters, drones & aces are unmistakably readable during combat
+      const visualScale = isExec
+        ? 2.16
+        : legendaryDef
+          ? 1.88
+          : role === 'elite_ace'
+            ? 1.82
+            : role === 'hunter_drone'
+              ? 1.24
+              : role === 'phantom_interceptor'
+                ? 1.68
+                : 1.65;
+      g.scale.setScalar(visualScale);
+      return g;
     } finally {
       trackingSectorGeos = prevTrack;
     }
@@ -3889,6 +3923,7 @@ export function buildSpaceCombatTheater(
   const tmpRightMuzzle = new THREE.Vector3();
   const tmpVec = new THREE.Vector3();
   const tmpVec2 = new THREE.Vector3();
+  const tmpVec3 = new THREE.Vector3();
   const tmpSubPos = new THREE.Vector3();
   const tmpProj = new THREE.Vector3();
   const prevShipPos = new THREE.Vector3();
@@ -4272,637 +4307,748 @@ export function buildSpaceCombatTheater(
       .addScaledVector(upDir, isExec ? 42 : 70);
 
     if (isExec) {
-      const execMesh = buildAlienStarfighterMesh('elite_ace', undefined, {
-        isExecutionerBoss: true,
-      });
-      execMesh.position.copy(spawnPos);
-      execMesh.lookAt(playerPos);
-      sectorDynamicGroup.add(execMesh);
+    const execMesh = buildAlienStarfighterMesh('elite_ace', undefined, {
+      isExecutionerBoss: true,
+    });
+    execMesh.position.copy(spawnPos);
+    execMesh.lookAt(playerPos);
+    sectorDynamicGroup.add(execMesh);
 
-      const execEnemy: EnemyStarfighter = {
-        id: 'boss_executioner',
-        zoneId: region.encounterZones[0].id,
-        zoneCenter: playerPos.clone(),
-        name: 'The Executioner · Vaelen Korr',
-        role: 'elite_ace',
-        shipClass: 'fighter',
-        isCorvette: false,
-        isLegendary: true,
-        isExecutionerBoss: true,
-        root: execMesh,
-        pos: spawnPos.clone(),
-        vel: forwardDir.clone().multiplyScalar(-95),
-        health: sm.maxHp,
-        maxHealth: sm.maxHp,
-        shield: sm.maxShield,
-        maxShield: sm.maxShield,
-        empStunTimer: 0,
-        lastHitAge: 99,
-        destroyedFlashTimer: 0,
-        alive: true,
-        orbitAngle: 0,
-        orbitRadius: 290,
-        orbitHeight: 65,
-        orbitSpeed: 0.62,
-        flankPhase: 0.4,
-        squadSlot: 0,
-        evasionTimer: 0,
-        aceFlareCooldown: 4.5,
-        fireCooldown: 0.7,
-        missileCooldown: 3.4,
-        escapeTimer: 999,
-        aiAccumDt: 0,
-        maneuverState: 'straight_approach',
-        stateTimer: 3.2,
-        strafeSign: 1,
-        verticalSign: 1,
-        currentBankRad: 0,
-      };
-      enemies.push(execEnemy);
-      activeBossSm = sm;
-      lockedTarget = execEnemy;
-      selectedSubsystem = null;
-      selectedHarvesterCoreId = null;
-      manualSubsystemLock = false;
-      lockProgress = 0.88;
-
-      explosions.spawnShieldRipple(spawnPos.clone(), 44, 0xf43f5e);
-      explosions.spawnImpactSparks(spawnPos.clone(), 0xfbbf24, 2.4);
-
-      bossEntityCreated = true;
-      bossEntityId = execEnemy.id;
-      bossSceneRegistered =
-        execMesh.parent === sectorDynamicGroup && sectorDynamicGroup.parent === root;
-      bossLastInCameraView = true;
-      bossAiStateLabel = 'dogfight:straight_approach';
-      bossTargetAssigned = true;
-    } else {
-      clearAsteroidsForBossSpawn(spawnPos, 410);
-      const capSpec = activeExtLevel.capitalShipOverride ?? {
-        name: region.capitalShipName ?? sm.bossName,
-        shipClass: region.capitalShipClass ?? 'assault_cruiser',
-      };
-      const shieldRed =
-        capSpec.shipClass === 'sovereign_flagship'
-          ? decisionEffects.capitalShipShieldReduction + decisionEffects.sovereignFlagshipWeakenedPct
-          : decisionEffects.capitalShipShieldReduction;
-
-      const cap = buildCapitalShipEntity(
-        capSpec.name,
-        capSpec.shipClass,
-        spawnPos,
-        shieldRed,
-        null,
-        bossId,
-      );
-      const toPlayer = playerPos.clone().sub(spawnPos);
-      const heroYaw = Math.atan2(toPlayer.x, toPlayer.z) + 0.36;
-      cap.helm.yawRad = heroYaw;
-      cap.helm.anchorX = playerPos.x + forwardDir.x * Math.min(820, fwdDist * 0.72);
-      cap.helm.anchorY = spawnPos.y;
-      cap.helm.anchorZ = playerPos.z + forwardDir.z * Math.min(820, fwdDist * 0.72);
-      cap.root.rotation.set(0.03, heroYaw, -0.02, 'YXZ');
-      cap.turretCooldown = 0.85;
-      activeCapitalShip = cap;
-
-      activeBossSm = {
-        ...sm,
-        hp: cap.status.hull,
-        maxHp: cap.status.maxHull,
-        shield: cap.status.shield,
-        maxShield: cap.status.maxShield,
-      };
-      selectedSubsystem =
-        CAPITAL_SUBSYSTEM_KEYS.find((k) => !cap.status.subsystems[k].destroyed) ?? 'shields';
-      selectedHarvesterCoreId = null;
-      manualSubsystemLock = false;
-      lockedTarget = null;
-      lockProgress = 1.0;
-
-      explosions.spawnExplosion(spawnPos.clone(), 4.8, {
-        isSpace: true,
-        colorHex: bossId === 'void_harvester' ? 0x22d3ee : 0xff3b1f,
-      });
-      explosions.spawnShieldRipple(
-        spawnPos.clone(),
-        140,
-        bossId === 'void_harvester' ? 0x38bdf8 : 0xf43f5e,
-      );
-
-      bossEntityCreated = true;
-      bossEntityId = cap.status.id;
-      bossSceneRegistered =
-        cap.root.parent === sectorDynamicGroup && sectorDynamicGroup.parent === root;
-      bossLastInCameraView = true;
-      bossAiStateLabel = 'capital_helm_active';
-      bossTargetAssigned = true;
-    }
-
-    activeMissionEventBanner = `${sm.bossKind === 'mini_boss' ? 'MINI-BOSS' : 'MAJOR BOSS'} ARRIVED: ${sm.bossName.toUpperCase()}`;
-    activeMissionEventTimer = 5.4;
-    showToast(`${activeMissionEventBanner} — ENGAGE AT WILL!`, 3.8);
-    callbacks.onStageOrBossBanner?.(activeMissionEventBanner, 'critical');
-    callbacks.onExtinctionAudioCue?.('boss_intro');
-    if (sm.bossKind === 'major_boss') {
-      callbacks.onMissionMoment?.({
-        id: `boss_arrival_${bossId}`,
-        effectKind: 'capital_emergence',
-        commsMessage: `${sm.bossName} has jumped into combat range directly ahead!`,
-      } as MissionMomentDef);
-    }
-
-    recordEncounterTransition('BOSS_INTRO', bossId, 'SATISFIED', triggerReason);
-    return true;
-  };
-
-  const buildEncounterDiagnostics = (): EncounterDiagnosticsSnapshot => {
-    const curStageIdx = battleDirector ? battleDirector.currentStageIndex : 0;
-    const curStage = battleDirector?.stages[curStageIdx];
-    const execEnemy =
-      activeBossSm?.bossId === 'executioner'
-        ? enemies.find((e) => e.isExecutionerBoss)
-        : null;
-    const playerPos = lastShipRef?.root.position ?? activeCenter;
-    let worldPos: [number, number, number] | null = null;
-    let distMeters: number | null = null;
-    let hp: number | null = activeBossSm ? Math.round(activeBossSm.hp) : null;
-    let maxHp: number | null = activeBossSm ? activeBossSm.maxHp : null;
-    let shield: number | null = activeBossSm ? Math.round(activeBossSm.shield) : null;
-    let maxShield: number | null = activeBossSm ? activeBossSm.maxShield : null;
-
-    if (activeCapitalShip && (!activeExtLevel || activeExtLevel.bossId)) {
-      const p = activeCapitalShip.root.position;
-      worldPos = [Math.round(p.x), Math.round(p.y), Math.round(p.z)];
-      distMeters = Math.round(p.distanceTo(playerPos));
-      hp = Math.round(activeCapitalShip.status.hull);
-      maxHp = activeCapitalShip.status.maxHull;
-      shield = Math.round(activeCapitalShip.status.shield);
-      maxShield = activeCapitalShip.status.maxShield;
-      bossSceneRegistered =
-        activeCapitalShip.root.parent === sectorDynamicGroup && sectorDynamicGroup.parent === root;
-    } else if (execEnemy) {
-      worldPos = [Math.round(execEnemy.pos.x), Math.round(execEnemy.pos.y), Math.round(execEnemy.pos.z)];
-      distMeters = Math.round(execEnemy.pos.distanceTo(playerPos));
-      hp = Math.round(execEnemy.health);
-      maxHp = execEnemy.maxHealth;
-      shield = Math.round(execEnemy.shield);
-      maxShield = execEnemy.maxShield;
-      bossSceneRegistered =
-        execEnemy.root.parent === sectorDynamicGroup && sectorDynamicGroup.parent === root;
-    }
-
-    const defeatState: EncounterDiagnosticsSnapshot['defeatState'] = !activeBossSm
-      ? 'none'
-      : activeBossSm.defeated && activeBossSm.meltdownActive
-        ? 'meltdown'
-        : activeBossSm.defeated
-          ? 'defeated'
-          : 'active';
-
-    const hostilesAlive = enemies.filter((e) => e.alive).length;
-    return {
-      activeCampaignTrack: activeExtLevel ? 'extinction' : 'original',
-      activeLevelId: activeLevelOverride?.id ?? null,
-      encounterStage: battleDirector ? battleDirector.currentStageIndex + 1 : 1,
-      totalStages: battleDirector ? battleDirector.totalStages : 1,
-      stageLabel: curStage?.label ?? activeMissionTitle,
-      advanceWhen: curStage?.advanceWhen ?? (activeCapitalShip ? 'capital_or_hostiles' : 'hostiles_cleared'),
-      requiredObjectives: activeLevelOverride?.primaryObjectiveText ?? activeMissionTitle,
-      objectiveCompletionState: missionCompleted
-        ? 'mission_complete'
-        : activeBossSm?.defeated
-          ? 'boss_defeated'
-          : bossEntityCreated
-            ? 'boss_active'
-            : hostilesAlive <= 0
-              ? 'stage_cleared_ready'
-              : `in_progress (${hostilesAlive} hostiles)`,
-      bossSpawnCondition: !activeExtLevel?.bossId
-        ? 'None (Non-boss mission)'
-        : bossEntityCreated
-          ? 'SATISFIED'
-          : curStage?.spawnBossOnEnter
-            ? 'READY_ON_ENTER'
-            : `Clear Stage ${battleDirector ? battleDirector.currentStageIndex + 1 : 1} (${hostilesAlive} hostiles left)`,
-      bossSpawnAttemptCount,
-      bossEntityCreated,
-      bossEntityId,
-      sceneRegistered: bossSceneRegistered,
-      bossWorldPos: worldPos,
-      distanceToPlayerMeters: distMeters,
-      bossInCameraView: bossLastInCameraView,
-      bossHealth: hp,
-      bossMaxHealth: maxHp,
-      bossShield: shield,
-      bossMaxShield: maxShield,
-      bossAiState: bossAiStateLabel,
-      bossPhase: activeBossSm?.phase ?? 0,
-      targetAssigned: bossTargetAssigned,
-      defeatState,
-      transitionLog: [...encounterTransitionLog],
+    const execEnemy: EnemyStarfighter = {
+      id: 'boss_executioner',
+      zoneId: region.encounterZones[0].id,
+      zoneCenter: playerPos.clone(),
+      name: 'The Executioner · Vaelen Korr',
+      role: 'elite_ace',
+      shipClass: 'fighter',
+      isCorvette: false,
+      isLegendary: true,
+      isExecutionerBoss: true,
+      root: execMesh,
+      pos: spawnPos.clone(),
+      vel: forwardDir.clone().multiplyScalar(-95),
+      health: sm.maxHp,
+      maxHealth: sm.maxHp,
+      shield: sm.maxShield,
+      maxShield: sm.maxShield,
+      empStunTimer: 0,
+      lastHitAge: 99,
+      destroyedFlashTimer: 0,
+      alive: true,
+      orbitAngle: 0,
+      orbitRadius: 290,
+      orbitHeight: 65,
+      orbitSpeed: 0.62,
+      flankPhase: 0.4,
+      squadSlot: 0,
+      evasionTimer: 0,
+      aceFlareCooldown: 4.5,
+      fireCooldown: 0.7,
+      missileCooldown: 3.4,
+      escapeTimer: 999,
+      aiAccumDt: 0,
+      maneuverState: 'straight_approach',
+      stateTimer: 3.2,
+      strafeSign: 1,
+      verticalSign: 1,
+      currentBankRad: 0,
     };
-  };
-
-  const spawnRegionEntities = (
-    regionId: SpaceRegionId,
-    missionOverride: CampaignMissionDef | null,
-    preserveProgress: boolean,
-    levelOverride: CampaignLevelDef | null = null,
-  ) => {
-    const region = SPACE_REGIONS[regionId];
-    activeCenter.set(...region.worldCenter);
-
-    for (const a of asteroids) asteroidGroup.remove(a.mesh);
-    asteroids.length = 0;
-    for (const bm of scenicBeltMeshes) {
-      scenicBeltGroup.remove(bm);
-      bm.dispose();
-    }
-    scenicBeltMeshes = [];
-    for (const e of enemies) sectorDynamicGroup.remove(e.root);
-    enemies.length = 0;
-    if (activeCapitalShip) {
-      sectorDynamicGroup.remove(activeCapitalShip.root);
-      activeCapitalShip = null;
-    }
-    for (const dh of dyingCapitalHulls) {
-      sectorDynamicGroup.remove(dh.root);
-    }
-    dyingCapitalHulls.length = 0;
-    for (const pe of pylonEntities) {
-      sectorDynamicGroup.remove(pe.group);
-    }
-    pylonEntities.length = 0;
-    orbitalPylons = [];
-    if (extractionBeaconMesh) {
-      sectorDynamicGroup.remove(extractionBeaconMesh);
-      extractionBeaconMesh = null;
-    }
-    extractionActive = false;
-    extractionReached = false;
-    battleDirector = null;
-    activeBossSm = null;
-    selectedHarvesterCoreId = null;
-    bossSpawnAttemptCount = 0;
-    bossEntityCreated = false;
-    bossEntityId = null;
-    bossSceneRegistered = false;
-    bossLastInCameraView = false;
-    bossAiStateLabel = 'inactive';
-    bossTargetAssigned = false;
-    encounterTransitionLog.length = 0;
-    ewInterferenceState = evaluateAggregateDisruptorEw([]);
-    for (const sg of sectorGeos) sg.dispose();
-    sectorGeos.length = 0;
-    for (const sm of sectorMats) sm.dispose();
-    sectorMats.length = 0;
-    for (const p of projectiles) {
-      p.mesh.visible = false;
-      if (projectilePool.length < MAX_PROJECTILE_POOL) projectilePool.push(p);
-      else projectileGroup.remove(p.mesh);
-    }
-    projectiles.length = 0;
+    enemies.push(execEnemy);
+    activeBossSm = sm;
+    lockedTarget = execEnemy;
     selectedSubsystem = null;
+    selectedHarvesterCoreId = null;
+    manualSubsystemLock = false;
+    lockProgress = 0.88;
+
+    explosions.spawnShieldRipple(spawnPos.clone(), 44, 0xf43f5e);
+    explosions.spawnImpactSparks(spawnPos.clone(), 0xfbbf24, 2.4);
+
+    bossEntityCreated = true;
+    bossEntityId = execEnemy.id;
+    bossSceneRegistered =
+      execMesh.parent === sectorDynamicGroup && sectorDynamicGroup.parent === root;
+    bossLastInCameraView = true;
+    bossAiStateLabel = 'dogfight:straight_approach';
+    bossTargetAssigned = true;
+  } else {
+    clearAsteroidsForBossSpawn(spawnPos, 410);
+    clearAsteroidsForBossSpawn(spawnPos, 550);
+    const capSpec = activeExtLevel.capitalShipOverride ?? {
+      name: region.capitalShipName ?? sm.bossName,
+      shipClass: region.capitalShipClass ?? 'assault_cruiser',
+    };
+    const shieldRed =
+      capSpec.shipClass === 'sovereign_flagship'
+        ? decisionEffects.capitalShipShieldReduction + decisionEffects.sovereignFlagshipWeakenedPct
+        : decisionEffects.capitalShipShieldReduction;
+
+    const cap = buildCapitalShipEntity(
+      capSpec.name,
+      capSpec.shipClass,
+      spawnPos,
+      shieldRed,
+      null,
+      bossId,
+    );
+    const toPlayer = playerPos.clone().sub(spawnPos);
+    const heroYaw = Math.atan2(toPlayer.x, toPlayer.z);
+    cap.helm.yawRad = heroYaw;
+    cap.helm.pitchRad = 0;
+    cap.helm.rollRad = 0;
+    cap.helm.anchorX = playerPos.x + forwardDir.x * Math.min(820, fwdDist * 0.72);
+    cap.helm.anchorY = spawnPos.y;
+    cap.helm.anchorZ = playerPos.z + forwardDir.z * Math.min(820, fwdDist * 0.72);
+    cap.root.rotation.set(0, heroYaw, 0, 'YXZ');
+    cap.turretCooldown = 0.85;
+    activeCapitalShip = cap;
+
+    activeBossSm = {
+      ...sm,
+      hp: cap.status.hull,
+      maxHp: cap.status.maxHull,
+      shield: cap.status.shield,
+      maxShield: cap.status.maxShield,
+    };
+    selectedSubsystem =
+      CAPITAL_SUBSYSTEM_KEYS.find((k) => !cap.status.subsystems[k].destroyed) ?? 'shields';
+    selectedHarvesterCoreId = null;
     manualSubsystemLock = false;
     lockedTarget = null;
-    lockProgress = 0;
-    lockGraceSec = 0;
-    latestPredictiveLeadReticle = null;
-    targetHudSmoothState = {};
-    latestTargetMarkers = [];
-    latestOffscreenTargets = [];
-    latestCapitalDistanceMeters = null;
+    lockProgress = 1.0;
 
-    const saved = preserveProgress ? savedRegionProgress.get(regionId) : undefined;
-
-    // Place Friendly Carrier & Allied Repair Beacon safely near entry corridor
-    friendlyCarrier.visible = region.hasFriendlyCarrier;
-    friendlyCarrier.position.set(
-      activeCenter.x + region.spawnOffset[0] + 420,
-      activeCenter.y + region.spawnOffset[1] - 90,
-      activeCenter.z + region.spawnOffset[2] - 280,
-    );
-    friendlyCarrier.rotation.set(0.02, -0.32, 0);
-
-    repairBeaconPos.set(
-      activeCenter.x + region.spawnOffset[0] + 240,
-      activeCenter.y + region.spawnOffset[1] + 40,
-      activeCenter.z + region.spawnOffset[2] - 220,
-    );
-    repairBeaconGroup.position.copy(repairBeaconPos);
-
-    // Distribute True 3D Asteroids Across ALL 5 Sectors (isolated monoliths, narrow canyons, clusters, vertical layers & 3D belt ribbons)
-    const shipSafeSpawn = new THREE.Vector3(
-      activeCenter.x + region.spawnOffset[0],
-      activeCenter.y + region.spawnOffset[1],
-      activeCenter.z + region.spawnOffset[2],
-    );
-
-    const sectorAstProfile = SECTOR_ASTEROID_PROFILES[regionId];
-    const largeCount = Math.max(12, Math.round(region.largeAsteroids * 1.45));
-    const mediumCount = Math.max(20, Math.round(region.mediumAsteroids * 1.55));
-    const smallCount = Math.max(22, Math.round(region.smallAsteroids * 1.45));
-    const distributedSpecs = generateSectorAsteroidLayout({
-      regionId,
-      center: { x: activeCenter.x, y: activeCenter.y, z: activeCenter.z },
-      spawnPos: { x: shipSafeSpawn.x, y: shipSafeSpawn.y, z: shipSafeSpawn.z },
-      beaconPos: { x: repairBeaconPos.x, y: repairBeaconPos.y, z: repairBeaconPos.z },
-      fieldRadius: region.fieldRadius * 0.88,
-      largeCount,
-      mediumCount,
-      smallCount,
-      wreckageCount: Math.max(6, region.wreckageFragments),
-      driftSpeedMult: region.driftSpeedMultiplier,
+    explosions.spawnExplosion(spawnPos.clone(), 4.8, {
+      isSpace: true,
+      colorHex: bossId === 'void_harvester' ? 0x22d3ee : 0xff3b1f,
     });
-
-    for (let idx = 0; idx < distributedSpecs.length; idx++) {
-      const sp = distributedSpecs[idx];
-      const isWreck = sp.tier === 'wreckage';
-      const geo = isWreck
-        ? wreckShardGeo
-        : sp.tier === 'small'
-          ? asteroidSmallTemplates[idx % asteroidSmallTemplates.length]
-          : asteroidHeroTemplates[idx % asteroidHeroTemplates.length];
-      const mat = isWreck
-        ? idx % 2 === 0
-          ? mats.asteroidIronOre
-          : mats.asteroidBasalt
-        : idx % 3 === 0
-          ? mats.asteroidIronOre
-          : idx % 3 === 1
-            ? mats.asteroidBasalt
-            : mats.asteroidRock;
-
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.position.set(sp.x, sp.y, sp.z);
-      mesh.scale.set(sp.scaleX, sp.scaleY, sp.scaleZ);
-      mesh.rotation.set(sp.rotX, sp.rotY, sp.rotZ);
-      asteroidGroup.add(mesh);
-
-      const mass =
-        sp.tier === 'large'
-          ? 6.4 + Math.max(0, sp.radius - 34) * 0.28
-          : sp.tier === 'medium'
-            ? 2.3 + Math.max(0, sp.radius - 15) * 0.18
-            : sp.tier === 'wreckage'
-              ? 3.4
-              : 0.58 + Math.max(0, sp.radius - 5) * 0.08;
-
-      asteroids.push({
-        id: sp.id,
-        tier: sp.tier,
-        mesh,
-        pos: new THREE.Vector3(sp.x, sp.y, sp.z),
-        vel: new THREE.Vector3(sp.driftX, sp.driftY, sp.driftZ),
-        rotVel: new THREE.Vector3(
-          (idx % 2 === 0 ? 1 : -1) * (sp.tier === 'large' ? 0.1 : 0.36),
-          (idx % 3 === 0 ? -1 : 1) * (sp.tier === 'large' ? 0.08 : 0.3),
-          sp.tier === 'small' ? 0.46 : 0.12,
-        ),
-        radius: isWreck ? sp.radius * 1.02 : sp.radius * 0.94,
-        mass,
-        hp: sp.tier === 'small' ? 35 : 9999,
-        cooldown: 0,
-      });
-    }
-
-    // Rebuild Spatial Asteroid Partitioning Grid for fast O(1) collision, avoidance & camera queries
-    const astItems: SpatialObstacleRef[] = [];
-    for (let i = 0; i < asteroids.length; i++) {
-      const a = asteroids[i];
-      astItems.push({ id: a.id, x: a.pos.x, y: a.pos.y, z: a.pos.z, radius: a.radius });
-    }
-    spatialAsteroidGrid.rebuild(astItems);
-
-    // 3 Batched THREE.InstancedMesh 3D Scenic Asteroid Belts spanning ALL 5 sectors at 3 draw calls!
-    const perMatCount = Math.max(70, Math.round(sectorAstProfile.instancedBeltCount / 3));
-    const beltMaterials = [mats.asteroidRock, mats.asteroidBasalt, mats.asteroidIronOre];
-    const beltGeos = [asteroidSmallTemplates[0], asteroidSmallTemplates[1], asteroidSmallTemplates[2]];
-    const beltRand = createMulberry32(regionId.length * 7919 + 31337);
-    const dummy = new THREE.Object3D();
-    const instColor = new THREE.Color();
-
-    for (let mIdx = 0; mIdx < 3; mIdx++) {
-      const inst = new THREE.InstancedMesh(beltGeos[mIdx], beltMaterials[mIdx], perMatCount);
-      for (let i = 0; i < perMatCount; i++) {
-        let bx = 0;
-        let by = 0;
-        let bz = 0;
-        for (let tries = 0; tries < 8; tries++) {
-          const mode = i % 3;
-          if (mode === 0) {
-            // Sweeping 3D tilted asteroid ribbon across the sector
-            const t = (beltRand() - 0.5) * 2.0;
-            const along = t * region.fieldRadius * 0.72;
-            const spread = (beltRand() - 0.5) * 2100;
-            const ribbonCurve = Math.sin(t * 2.4 + mIdx * 0.7) * 740;
-            bx = activeCenter.x + along * 0.72 + spread * 0.68 + ribbonCurve;
-            by =
-              activeCenter.y +
-              (beltRand() - 0.5) * sectorAstProfile.verticalSpanMeters +
-              Math.cos(t * 2.1) * 240;
-            bz = activeCenter.z - along * 0.68 + spread * 0.72;
-          } else if (mode === 1) {
-            // 3D volumetric scatter above, below & flanking all flight vectors
-            const ang = beltRand() * Math.PI * 2;
-            const dist = 360 + beltRand() * (region.fieldRadius * 0.74);
-            bx = activeCenter.x + Math.cos(ang) * dist;
-            by = activeCenter.y + (beltRand() - 0.5) * sectorAstProfile.verticalSpanMeters * 1.05;
-            bz = activeCenter.z + Math.sin(ang) * dist;
-          } else {
-            // Near-corridor 3D cluster boulders framing dramatic depth around player approach
-            const ang = beltRand() * Math.PI * 2;
-            const dist = 240 + beltRand() * 1650;
-            bx = shipSafeSpawn.x + Math.cos(ang) * dist;
-            by = shipSafeSpawn.y + (beltRand() - 0.5) * Math.min(920, sectorAstProfile.verticalSpanMeters * 0.6);
-            bz = shipSafeSpawn.z + Math.sin(ang) * dist - 420;
-          }
-          const dSpawn = Math.hypot(bx - shipSafeSpawn.x, by - shipSafeSpawn.y, bz - shipSafeSpawn.z);
-          const dBeacon = Math.hypot(bx - repairBeaconPos.x, by - repairBeaconPos.y, bz - repairBeaconPos.z);
-          if (dSpawn > 190 && dBeacon > 140) break;
-        }
-
-        const baseScale =
-          beltRand() < 0.16
-            ? 32 + beltRand() * 44
-            : beltRand() < 0.52
-              ? 12 + beltRand() * 18
-              : 4.5 + beltRand() * 8.5;
-        dummy.position.set(bx, by, bz);
-        dummy.rotation.set(beltRand() * 6.28, beltRand() * 6.28, beltRand() * 6.28);
-        dummy.scale.set(
-          baseScale * (0.72 + beltRand() * 0.56),
-          baseScale * (0.68 + beltRand() * 0.54),
-          baseScale * (0.74 + beltRand() * 0.58),
-        );
-        dummy.updateMatrix();
-        inst.setMatrixAt(i, dummy.matrix);
-
-        const shade = 0.74 + beltRand() * 0.3;
-        const warm = 0.96 + beltRand() * 0.08;
-        instColor.setRGB(shade * warm, shade, shade * (1.02 - beltRand() * 0.06));
-        inst.setColorAt(i, instColor);
-      }
-      inst.instanceMatrix.needsUpdate = true;
-      if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
-      inst.computeBoundingSphere();
-      scenicBeltGroup.add(inst);
-      scenicBeltMeshes.push(inst);
-    }
-
-    // Spawn Capital Ship (Level override > Mission override > Region default) at the Capital Encounter Zone!
-    const capOverride = levelOverride
-      ? levelOverride.capitalShipOverride
-      : missionOverride
-        ? missionOverride.capitalShipOverride
-        : undefined;
-    const capSpec =
-      capOverride !== undefined
-        ? capOverride
-        : region.hasCapitalShip && region.capitalShipName && region.capitalShipClass
-          ? { name: region.capitalShipName, shipClass: region.capitalShipClass }
-          : null;
-
-    if (capSpec && !activeExtLevel?.bossId && (!saved?.capitalShipStatus || !saved.capitalShipStatus.destroyed)) {
-      const capZone =
-        region.encounterZones.find((z) => z.hasCapitalShip) ??
-        region.encounterZones[region.encounterZones.length - 1];
-      const capPos = activeExtLevel
-        ? new THREE.Vector3(
-            shipSafeSpawn.x + 140,
-            shipSafeSpawn.y + 65,
-            shipSafeSpawn.z - 1480,
-          )
-        : new THREE.Vector3(
-            activeCenter.x + capZone.offsetFromRegionCenter[0],
-            activeCenter.y + capZone.offsetFromRegionCenter[1],
-            activeCenter.z + capZone.offsetFromRegionCenter[2],
-          );
-      if (activeExtLevel) {
-        clearAsteroidsForBossSpawn(capPos, 320);
-      }
-      const shieldRed =
-        capSpec.shipClass === 'sovereign_flagship'
-          ? decisionEffects.capitalShipShieldReduction + decisionEffects.sovereignFlagshipWeakenedPct
-          : decisionEffects.capitalShipShieldReduction;
-
-      activeCapitalShip = buildCapitalShipEntity(
-        capSpec.name,
-        capSpec.shipClass,
-        capPos,
-        shieldRed,
-        saved?.capitalShipStatus ?? null,
-        activeExtLevel?.bossId ?? null,
-      );
-      selectedSubsystem =
-        CAPITAL_SUBSYSTEM_KEYS.find((k) => !activeCapitalShip!.status.subsystems[k].destroyed) ?? null;
-      if (activeCapitalShip && !activeCapitalShip.status.destroyed && !activeExtLevel) {
-        spawnCapitalEscortSquadron(activeCapitalShip);
-      }
-    }
-
-    // Spawn Enemies (Extinction Staged Director OR Original Level Mix OR Sector encounter zones)
-    let cursor = 0;
-    const diffEnemyHpMult = Math.max(
-      0.72,
-      Math.min(1.28, DIFFICULTY_PROFILES[activeDifficulty].enemyHealth),
+    explosions.spawnShieldRipple(
+      spawnPos.clone(),
+      140,
+      bossId === 'void_harvester' ? 0x38bdf8 : 0xf43f5e,
     );
-    const initialManeuvers: DogfightManeuverState[] = [
-      'straight_approach',
-      'lateral_strafe',
-      'vertical_climb_dive',
-      'high_speed_flyby',
-      'tail_pursuit',
-    ];
 
-    if (activeExtLevel) {
-      // Extinction Campaign: Controlled Staged Battle Director + Deterministic Boss Emergence
-      battleDirector = createBattleDirector(activeExtLevel.battleStages);
-      activeBossSm = null;
+    bossEntityCreated = true;
+    bossEntityId = cap.status.id;
+    bossSceneRegistered =
+      cap.root.parent === sectorDynamicGroup && sectorDynamicGroup.parent === root;
+    bossLastInCameraView = true;
+    bossAiStateLabel = 'capital_helm_active';
+    bossTargetAssigned = true;
+  }
 
-      if (activeExtLevel.extractionRequired) {
-        const prevTrack = trackingSectorGeos;
-        trackingSectorGeos = true;
-        try {
-          const gateGroup = new THREE.Group();
-          const outerRing = new THREE.Mesh(
-            trackGeo(new THREE.TorusGeometry(92, 4.2, 12, 36)),
-            repairRingMat,
-          );
-          const innerRing = new THREE.Mesh(
-            trackGeo(new THREE.TorusGeometry(64, 2.2, 10, 32)),
-            subsystemCyanCoilMat,
-          );
-          gateGroup.add(outerRing, innerRing);
-          gateGroup.visible = false;
-          sectorDynamicGroup.add(gateGroup);
-          extractionBeaconMesh = gateGroup;
-        } finally {
-          trackingSectorGeos = prevTrack;
-        }
-      }
+  activeMissionEventBanner = `${sm.bossKind === 'mini_boss' ? 'MINI-BOSS' : 'MAJOR BOSS'} ARRIVED: ${sm.bossName.toUpperCase()}`;
+  activeMissionEventTimer = 5.4;
+  showToast(`${activeMissionEventBanner} — ENGAGE AT WILL!`, 3.8);
+  callbacks.onStageOrBossBanner?.(activeMissionEventBanner, 'critical');
+  callbacks.onExtinctionAudioCue?.('boss_intro');
+  if (sm.bossKind === 'major_boss') {
+    callbacks.onMissionMoment?.({
+      id: `boss_arrival_${bossId}`,
+      effectKind: 'capital_emergence',
+      commsMessage: `${sm.bossName} has jumped into combat range directly ahead!`,
+    } as MissionMomentDef);
+  }
 
-      const stage1 = activeExtLevel.battleStages[0];
-      if (stage1) {
-        spawnExtinctionWaveMap(
-          stage1.enemyWaves,
-          shipSafeSpawn,
-          `ext_${activeExtLevel.id}_s1`,
-          region,
-        );
-        if (stage1.spawnBossOnEnter && activeExtLevel.bossId) {
-          spawnExtinctionBossEncounter(
-            shipSafeSpawn,
-            new THREE.Vector3(0, 0, -1),
-            new THREE.Vector3(0, 1, 0),
-            new THREE.Vector3(1, 0, 0),
-            'STAGE_1_ENTER',
-          );
-        } else if (activeExtLevel.bossId) {
-          activeMissionEventBanner = stage1.headline;
-          activeMissionEventTimer = 4.5;
-          recordEncounterTransition(
-            'STAGE_1_VANGUARD',
-            activeExtLevel.bossId,
-            'WAITING_FOR_STAGE_1_CLEAR',
-            'Awaiting Stage 1 vanguard clear before boss emergence',
-          );
+  recordEncounterTransition('BOSS_INTRO', bossId, 'SATISFIED', triggerReason);
+  return true;
+};
+
+const buildEncounterDiagnostics = (): EncounterDiagnosticsSnapshot => {
+  const curStageIdx = battleDirector ? battleDirector.currentStageIndex : 0;
+  const curStage = battleDirector?.stages[curStageIdx];
+  const execEnemy =
+    activeBossSm?.bossId === 'executioner'
+      ? enemies.find((e) => e.isExecutionerBoss)
+      : null;
+  const playerPos = lastShipRef?.root.position ?? activeCenter;
+  let worldPos: [number, number, number] | null = null;
+  let distMeters: number | null = null;
+  let hp: number | null = activeBossSm ? Math.round(activeBossSm.hp) : null;
+  let maxHp: number | null = activeBossSm ? activeBossSm.maxHp : null;
+  let shield: number | null = activeBossSm ? Math.round(activeBossSm.shield) : null;
+  let maxShield: number | null = activeBossSm ? activeBossSm.maxShield : null;
+
+  if (activeCapitalShip && (!activeExtLevel || activeExtLevel.bossId)) {
+    const p = activeCapitalShip.root.position;
+    worldPos = [Math.round(p.x), Math.round(p.y), Math.round(p.z)];
+    distMeters = Math.round(p.distanceTo(playerPos));
+    hp = Math.round(activeCapitalShip.status.hull);
+    maxHp = activeCapitalShip.status.maxHull;
+    shield = Math.round(activeCapitalShip.status.shield);
+    maxShield = activeCapitalShip.status.maxShield;
+    bossSceneRegistered =
+      activeCapitalShip.root.parent === sectorDynamicGroup && sectorDynamicGroup.parent === root;
+  } else if (execEnemy) {
+    worldPos = [Math.round(execEnemy.pos.x), Math.round(execEnemy.pos.y), Math.round(execEnemy.pos.z)];
+    distMeters = Math.round(execEnemy.pos.distanceTo(playerPos));
+    hp = Math.round(execEnemy.health);
+    maxHp = execEnemy.maxHealth;
+    shield = Math.round(execEnemy.shield);
+    maxShield = execEnemy.maxShield;
+    bossSceneRegistered =
+      execEnemy.root.parent === sectorDynamicGroup && sectorDynamicGroup.parent === root;
+  }
+
+  const defeatState: EncounterDiagnosticsSnapshot['defeatState'] = !activeBossSm
+    ? 'none'
+    : activeBossSm.defeated && activeBossSm.meltdownActive
+      ? 'meltdown'
+      : activeBossSm.defeated
+        ? 'defeated'
+        : 'active';
+
+  const hostilesAlive = enemies.filter((e) => e.alive).length;
+  return {
+    activeCampaignTrack: activeExtLevel ? 'extinction' : 'original',
+    activeLevelId: activeLevelOverride?.id ?? null,
+    encounterStage: battleDirector ? battleDirector.currentStageIndex + 1 : 1,
+    totalStages: battleDirector ? battleDirector.totalStages : 1,
+    stageLabel: curStage?.label ?? activeMissionTitle,
+    advanceWhen: curStage?.advanceWhen ?? (activeCapitalShip ? 'capital_or_hostiles' : 'hostiles_cleared'),
+    requiredObjectives: activeLevelOverride?.primaryObjectiveText ?? activeMissionTitle,
+    objectiveCompletionState: missionCompleted
+      ? 'mission_complete'
+      : activeBossSm?.defeated
+        ? 'boss_defeated'
+        : bossEntityCreated
+          ? 'boss_active'
+          : hostilesAlive <= 0
+            ? 'stage_cleared_ready'
+            : `in_progress (${hostilesAlive} hostiles)`,
+    bossSpawnCondition: !activeExtLevel?.bossId
+      ? 'None (Non-boss mission)'
+      : bossEntityCreated
+        ? 'SATISFIED'
+        : curStage?.spawnBossOnEnter
+          ? 'READY_ON_ENTER'
+          : `Clear Stage ${battleDirector ? battleDirector.currentStageIndex + 1 : 1} (${hostilesAlive} hostiles left)`,
+    bossSpawnAttemptCount,
+    bossEntityCreated,
+    bossEntityId,
+    sceneRegistered: bossSceneRegistered,
+    bossWorldPos: worldPos,
+    distanceToPlayerMeters: distMeters,
+    bossInCameraView: bossLastInCameraView,
+    bossHealth: hp,
+    bossMaxHealth: maxHp,
+    bossShield: shield,
+    bossMaxShield: maxShield,
+    bossAiState: bossAiStateLabel,
+    bossPhase: activeBossSm?.phase ?? 0,
+    targetAssigned: bossTargetAssigned,
+    defeatState,
+    transitionLog: [...encounterTransitionLog],
+  };
+};
+
+const spawnRegionEntities = (
+  regionId: SpaceRegionId,
+  missionOverride: CampaignMissionDef | null,
+  preserveProgress: boolean,
+  levelOverride: CampaignLevelDef | null = null,
+) => {
+  const region = SPACE_REGIONS[regionId];
+  activeCenter.set(...region.worldCenter);
+
+  for (const a of asteroids) asteroidGroup.remove(a.mesh);
+  asteroids.length = 0;
+  for (const bm of scenicBeltMeshes) {
+    scenicBeltGroup.remove(bm);
+    bm.dispose();
+  }
+  scenicBeltMeshes = [];
+  scenicBeltColliders = [];
+  for (const e of enemies) sectorDynamicGroup.remove(e.root);
+  enemies.length = 0;
+  if (activeCapitalShip) {
+    sectorDynamicGroup.remove(activeCapitalShip.root);
+    activeCapitalShip = null;
+  }
+  for (const dh of dyingCapitalHulls) {
+    sectorDynamicGroup.remove(dh.root);
+  }
+  dyingCapitalHulls.length = 0;
+  for (const pe of pylonEntities) {
+    sectorDynamicGroup.remove(pe.group);
+  }
+  pylonEntities.length = 0;
+  orbitalPylons = [];
+  if (extractionBeaconMesh) {
+    sectorDynamicGroup.remove(extractionBeaconMesh);
+    extractionBeaconMesh = null;
+  }
+  extractionActive = false;
+  extractionReached = false;
+  battleDirector = null;
+  activeBossSm = null;
+  selectedHarvesterCoreId = null;
+  bossSpawnAttemptCount = 0;
+  bossEntityCreated = false;
+  bossEntityId = null;
+  bossSceneRegistered = false;
+  bossLastInCameraView = false;
+  bossAiStateLabel = 'inactive';
+  bossTargetAssigned = false;
+  encounterTransitionLog.length = 0;
+  ewInterferenceState = evaluateAggregateDisruptorEw([]);
+  for (const sg of sectorGeos) sg.dispose();
+  sectorGeos.length = 0;
+  for (const sm of sectorMats) sm.dispose();
+  sectorMats.length = 0;
+  for (const p of projectiles) {
+    p.mesh.visible = false;
+    if (projectilePool.length < MAX_PROJECTILE_POOL) projectilePool.push(p);
+    else projectileGroup.remove(p.mesh);
+  }
+  projectiles.length = 0;
+  selectedSubsystem = null;
+  manualSubsystemLock = false;
+  lockedTarget = null;
+  lockProgress = 0;
+  lockGraceSec = 0;
+  latestPredictiveLeadReticle = null;
+  targetHudSmoothState = {};
+  latestTargetMarkers = [];
+  latestOffscreenTargets = [];
+  latestCapitalDistanceMeters = null;
+
+  const saved = preserveProgress ? savedRegionProgress.get(regionId) : undefined;
+
+  // Place Friendly Carrier & Allied Repair Beacon safely near entry corridor
+  friendlyCarrier.visible = region.hasFriendlyCarrier;
+  friendlyCarrier.position.set(
+    activeCenter.x + region.spawnOffset[0] + 420,
+    activeCenter.y + region.spawnOffset[1] - 90,
+    activeCenter.z + region.spawnOffset[2] - 280,
+  );
+  friendlyCarrier.rotation.set(0.02, -0.32, 0);
+
+  repairBeaconPos.set(
+    activeCenter.x + region.spawnOffset[0] + 240,
+    activeCenter.y + region.spawnOffset[1] + 40,
+    activeCenter.z + region.spawnOffset[2] - 220,
+  );
+  repairBeaconGroup.position.copy(repairBeaconPos);
+
+  // Distribute True 3D Asteroids Across ALL 5 Sectors (isolated monoliths, narrow canyons, clusters, vertical layers & 3D belt ribbons)
+  const shipSafeSpawn = new THREE.Vector3(
+    activeCenter.x + region.spawnOffset[0],
+    activeCenter.y + region.spawnOffset[1],
+    activeCenter.z + region.spawnOffset[2],
+  );
+
+  const sectorAstProfile = SECTOR_ASTEROID_PROFILES[regionId];
+  const largeCount = Math.max(12, Math.round(region.largeAsteroids * 1.45));
+  const mediumCount = Math.max(20, Math.round(region.mediumAsteroids * 1.55));
+  const smallCount = Math.max(22, Math.round(region.smallAsteroids * 1.45));
+  const distributedSpecs = generateSectorAsteroidLayout({
+    regionId,
+    center: { x: activeCenter.x, y: activeCenter.y, z: activeCenter.z },
+    spawnPos: { x: shipSafeSpawn.x, y: shipSafeSpawn.y, z: shipSafeSpawn.z },
+    beaconPos: { x: repairBeaconPos.x, y: repairBeaconPos.y, z: repairBeaconPos.z },
+    fieldRadius: region.fieldRadius * 0.88,
+    largeCount,
+    mediumCount,
+    smallCount,
+    wreckageCount: Math.max(6, region.wreckageFragments),
+    driftSpeedMult: region.driftSpeedMultiplier,
+  });
+
+  for (let idx = 0; idx < distributedSpecs.length; idx++) {
+    const sp = distributedSpecs[idx];
+    const isWreck = sp.tier === 'wreckage';
+    const geo = isWreck
+      ? wreckShardGeo
+      : sp.tier === 'small'
+        ? asteroidSmallTemplates[idx % asteroidSmallTemplates.length]
+        : asteroidHeroTemplates[idx % asteroidHeroTemplates.length];
+    const mat = isWreck
+      ? idx % 2 === 0
+        ? mats.asteroidIronOre
+        : mats.asteroidBasalt
+      : idx % 3 === 0
+        ? mats.asteroidIronOre
+        : idx % 3 === 1
+          ? mats.asteroidBasalt
+          : mats.asteroidRock;
+
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(sp.x, sp.y, sp.z);
+    mesh.scale.set(sp.scaleX, sp.scaleY, sp.scaleZ);
+    mesh.rotation.set(sp.rotX, sp.rotY, sp.rotZ);
+    asteroidGroup.add(mesh);
+
+    const mass =
+      sp.tier === 'large'
+        ? 6.4 + Math.max(0, sp.radius - 34) * 0.28
+        : sp.tier === 'medium'
+          ? 2.3 + Math.max(0, sp.radius - 15) * 0.18
+          : sp.tier === 'wreckage'
+            ? 3.4
+            : 0.58 + Math.max(0, sp.radius - 5) * 0.08;
+
+    const maxMeshScale = Math.max(sp.scaleX, sp.scaleY, sp.scaleZ);
+    const effectiveRadius = isWreck
+      ? Math.max(sp.radius, maxMeshScale) * 1.04
+      : Math.max(sp.radius * 0.98, maxMeshScale * 0.98);
+
+    asteroids.push({
+      id: sp.id,
+      tier: sp.tier,
+      mesh,
+      pos: new THREE.Vector3(sp.x, sp.y, sp.z),
+      vel: new THREE.Vector3(sp.driftX, sp.driftY, sp.driftZ),
+      rotVel: new THREE.Vector3(
+        (idx % 2 === 0 ? 1 : -1) * (sp.tier === 'large' ? 0.1 : 0.36),
+        (idx % 3 === 0 ? -1 : 1) * (sp.tier === 'large' ? 0.08 : 0.3),
+        sp.tier === 'small' ? 0.46 : 0.12,
+      ),
+      radius: effectiveRadius,
+      mass,
+      hp: sp.tier === 'small' ? 35 : 9999,
+      cooldown: 0,
+    });
+  }
+
+  // Rebuild Spatial Asteroid Partitioning Grid for fast O(1) collision, avoidance & camera queries
+  const astItems: SpatialObstacleRef[] = [];
+  for (let i = 0; i < asteroids.length; i++) {
+    const a = asteroids[i];
+    astItems.push({ id: a.id, x: a.pos.x, y: a.pos.y, z: a.pos.z, radius: a.radius });
+  }
+  spatialAsteroidGrid.rebuild(astItems);
+
+  // 3 Batched THREE.InstancedMesh 3D Scenic Asteroid Belts spanning ALL 5 sectors at 3 draw calls!
+  const perMatCount = Math.max(70, Math.round(sectorAstProfile.instancedBeltCount / 3));
+  const beltMaterials = [mats.asteroidRock, mats.asteroidBasalt, mats.asteroidIronOre];
+  const beltGeos = [asteroidSmallTemplates[0], asteroidSmallTemplates[1], asteroidSmallTemplates[2]];
+  const beltRand = createMulberry32(regionId.length * 7919 + 31337);
+  const dummy = new THREE.Object3D();
+  const instColor = new THREE.Color();
+  scenicBeltColliders = [];
+
+  for (let mIdx = 0; mIdx < 3; mIdx++) {
+    const inst = new THREE.InstancedMesh(beltGeos[mIdx], beltMaterials[mIdx], perMatCount);
+    for (let i = 0; i < perMatCount; i++) {
+      let bx = 0;
+      let by = 0;
+      let bz = 0;
+      for (let tries = 0; tries < 8; tries++) {
+        const mode = i % 3;
+        if (mode === 0) {
+          // Sweeping 3D tilted asteroid ribbon across the sector
+          const t = (beltRand() - 0.5) * 2.0;
+          const along = t * region.fieldRadius * 0.72;
+          const spread = (beltRand() - 0.5) * 2100;
+          const ribbonCurve = Math.sin(t * 2.4 + mIdx * 0.7) * 740;
+          bx = activeCenter.x + along * 0.72 + spread * 0.68 + ribbonCurve;
+          by =
+            activeCenter.y +
+            (beltRand() - 0.5) * sectorAstProfile.verticalSpanMeters +
+            Math.cos(t * 2.1) * 240;
+          bz = activeCenter.z - along * 0.68 + spread * 0.72;
+        } else if (mode === 1) {
+          // 3D volumetric scatter above, below & flanking all flight vectors
+          const ang = beltRand() * Math.PI * 2;
+          const dist = 360 + beltRand() * (region.fieldRadius * 0.74);
+          bx = activeCenter.x + Math.cos(ang) * dist;
+          by = activeCenter.y + (beltRand() - 0.5) * sectorAstProfile.verticalSpanMeters * 1.05;
+          bz = activeCenter.z + Math.sin(ang) * dist;
         } else {
-          activeMissionEventBanner = stage1.headline;
-          activeMissionEventTimer = 4.5;
-          recordEncounterTransition(
-            'STAGE_1_ACTIVE',
-            null,
-            'NON_BOSS_MISSION',
-            'Non-boss Extinction mission initialized',
-          );
+          // Near-corridor 3D cluster boulders framing dramatic depth around player approach
+          const ang = beltRand() * Math.PI * 2;
+          const dist = 240 + beltRand() * 1650;
+          bx = shipSafeSpawn.x + Math.cos(ang) * dist;
+          by = shipSafeSpawn.y + (beltRand() - 0.5) * Math.min(920, sectorAstProfile.verticalSpanMeters * 0.6);
+          bz = shipSafeSpawn.z + Math.sin(ang) * dist - 420;
         }
-        if (stage1.triggerEvents) {
-          for (const evt of stage1.triggerEvents) {
-            triggerExtinctionEvent(evt, shipSafeSpawn);
-          }
+        const dSpawn = Math.hypot(bx - shipSafeSpawn.x, by - shipSafeSpawn.y, bz - shipSafeSpawn.z);
+        const dBeacon = Math.hypot(bx - repairBeaconPos.x, by - repairBeaconPos.y, bz - repairBeaconPos.z);
+        if (dSpawn > 190 && dBeacon > 140) break;
+      }
+
+      const baseScale =
+        beltRand() < 0.16
+          ? 32 + beltRand() * 44
+          : beltRand() < 0.52
+            ? 12 + beltRand() * 18
+            : 4.5 + beltRand() * 8.5;
+      const scaleX = baseScale * (0.72 + beltRand() * 0.56);
+      const scaleY = baseScale * (0.68 + beltRand() * 0.54);
+      const scaleZ = baseScale * (0.74 + beltRand() * 0.58);
+      dummy.position.set(bx, by, bz);
+      dummy.rotation.set(beltRand() * 6.28, beltRand() * 6.28, beltRand() * 6.28);
+      dummy.scale.set(scaleX, scaleY, scaleZ);
+      dummy.updateMatrix();
+      inst.setMatrixAt(i, dummy.matrix);
+
+      const beltMaxDim = Math.max(scaleX, scaleY, scaleZ);
+      scenicBeltColliders.push({
+        id: `scenic_belt_${mIdx}_${i}`,
+        x: bx,
+        y: by,
+        z: bz,
+        radius: beltMaxDim * 0.96,
+      });
+
+      const shade = 0.74 + beltRand() * 0.3;
+      const warm = 0.96 + beltRand() * 0.08;
+      instColor.setRGB(shade * warm, shade, shade * (1.02 - beltRand() * 0.06));
+      inst.setColorAt(i, instColor);
+    }
+    inst.instanceMatrix.needsUpdate = true;
+    if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+    inst.computeBoundingSphere();
+    scenicBeltGroup.add(inst);
+    scenicBeltMeshes.push(inst);
+  }
+  // Append scenic belt colliders to spatial grid so zero visible rocks are hollow
+  if (scenicBeltColliders.length > 0) {
+    astItems.push(...scenicBeltColliders);
+    spatialAsteroidGrid.rebuild(astItems);
+  }
+
+  // Spawn Capital Ship (Level override > Mission override > Region default) at the Capital Encounter Zone!
+  const capOverride = levelOverride
+    ? levelOverride.capitalShipOverride
+    : missionOverride
+      ? missionOverride.capitalShipOverride
+      : undefined;
+  const capSpec =
+    capOverride !== undefined
+      ? capOverride
+      : region.hasCapitalShip && region.capitalShipName && region.capitalShipClass
+        ? { name: region.capitalShipName, shipClass: region.capitalShipClass }
+        : null;
+
+  if (capSpec && !activeExtLevel?.bossId && (!saved?.capitalShipStatus || !saved.capitalShipStatus.destroyed)) {
+    const capZone =
+      region.encounterZones.find((z) => z.hasCapitalShip) ??
+      region.encounterZones[region.encounterZones.length - 1];
+    const capPos = activeExtLevel
+      ? new THREE.Vector3(
+        shipSafeSpawn.x + 140,
+        shipSafeSpawn.y + 65,
+        shipSafeSpawn.z - 1480,
+      )
+      : new THREE.Vector3(
+        activeCenter.x + capZone.offsetFromRegionCenter[0],
+        activeCenter.y + capZone.offsetFromRegionCenter[1],
+        activeCenter.z + capZone.offsetFromRegionCenter[2],
+      );
+    if (activeExtLevel) {
+      clearAsteroidsForBossSpawn(capPos, 320);
+    }
+    const shieldRed =
+      capSpec.shipClass === 'sovereign_flagship'
+        ? decisionEffects.capitalShipShieldReduction + decisionEffects.sovereignFlagshipWeakenedPct
+        : decisionEffects.capitalShipShieldReduction;
+
+    activeCapitalShip = buildCapitalShipEntity(
+      capSpec.name,
+      capSpec.shipClass,
+      capPos,
+      shieldRed,
+      saved?.capitalShipStatus ?? null,
+      activeExtLevel?.bossId ?? null,
+    );
+    selectedSubsystem =
+      CAPITAL_SUBSYSTEM_KEYS.find((k) => !activeCapitalShip!.status.subsystems[k].destroyed) ?? null;
+    if (activeCapitalShip && !activeCapitalShip.status.destroyed && !activeExtLevel) {
+      spawnCapitalEscortSquadron(activeCapitalShip);
+    }
+  }
+
+  // Spawn Enemies (Extinction Staged Director OR Original Level Mix OR Sector encounter zones)
+  let cursor = 0;
+  const diffEnemyHpMult = Math.max(
+    0.72,
+    Math.min(1.28, DIFFICULTY_PROFILES[activeDifficulty].enemyHealth),
+  );
+  const initialManeuvers: DogfightManeuverState[] = [
+    'straight_approach',
+    'lateral_strafe',
+    'vertical_climb_dive',
+    'high_speed_flyby',
+    'tail_pursuit',
+  ];
+
+  if (activeExtLevel) {
+    // Extinction Campaign: Controlled Staged Battle Director + Deterministic Boss Emergence
+    battleDirector = createBattleDirector(activeExtLevel.battleStages);
+    activeBossSm = null;
+
+    if (activeExtLevel.extractionRequired) {
+      const prevTrack = trackingSectorGeos;
+      trackingSectorGeos = true;
+      try {
+        const gateGroup = new THREE.Group();
+        const outerRing = new THREE.Mesh(
+          trackGeo(new THREE.TorusGeometry(92, 4.2, 12, 36)),
+          repairRingMat,
+        );
+        const innerRing = new THREE.Mesh(
+          trackGeo(new THREE.TorusGeometry(64, 2.2, 10, 32)),
+          subsystemCyanCoilMat,
+        );
+        gateGroup.add(outerRing, innerRing);
+        gateGroup.visible = false;
+        sectorDynamicGroup.add(gateGroup);
+        extractionBeaconMesh = gateGroup;
+      } finally {
+        trackingSectorGeos = prevTrack;
+      }
+    }
+
+    const stage1 = activeExtLevel.battleStages[0];
+    if (stage1) {
+      spawnExtinctionWaveMap(
+        stage1.enemyWaves,
+        shipSafeSpawn,
+        `ext_${activeExtLevel.id}_s1`,
+        region,
+      );
+      if (stage1.spawnBossOnEnter && activeExtLevel.bossId) {
+        spawnExtinctionBossEncounter(
+          shipSafeSpawn,
+          new THREE.Vector3(0, 0, -1),
+          new THREE.Vector3(0, 1, 0),
+          new THREE.Vector3(1, 0, 0),
+          'STAGE_1_ENTER',
+        );
+      } else if (activeExtLevel.bossId) {
+        activeMissionEventBanner = stage1.headline;
+        activeMissionEventTimer = 4.5;
+        recordEncounterTransition(
+          'STAGE_1_VANGUARD',
+          activeExtLevel.bossId,
+          'WAITING_FOR_STAGE_1_CLEAR',
+          'Awaiting Stage 1 vanguard clear before boss emergence',
+        );
+      } else {
+        activeMissionEventBanner = stage1.headline;
+        activeMissionEventTimer = 4.5;
+        recordEncounterTransition(
+          'STAGE_1_ACTIVE',
+          null,
+          'NON_BOSS_MISSION',
+          'Non-boss Extinction mission initialized',
+        );
+      }
+      if (stage1.triggerEvents) {
+        for (const evt of stage1.triggerEvents) {
+          triggerExtinctionEvent(evt, shipSafeSpawn);
         }
       }
-    } else if (levelOverride) {
-      const entries = Object.entries(levelOverride.enemyMix) as Array<[EnemyFighterRole, number]>;
+    }
+  } else if (levelOverride) {
+    const entries = Object.entries(levelOverride.enemyMix) as Array<[EnemyFighterRole, number]>;
+    for (const [role, rawCount] of entries) {
+      const count = Math.max(1, rawCount);
+      const cfg = ENEMY_FIGHTER_ROLES[role];
+      const scaledHp = Math.round(cfg.baseHp * diffEnemyHpMult);
+      const scaledShield = Math.round(cfg.baseShield * (0.82 + 0.18 * diffEnemyHpMult));
+      for (let k = 0; k < count; k++) {
+        const zone = region.encounterZones[cursor % region.encounterZones.length];
+        const eid = `lvl_${levelOverride.id}_${role}_${k}`;
+        const mesh = buildAlienStarfighterMesh(role);
+        // Place level encounters along an exciting combat arc 520m–1650m ahead of spawn so action starts crisp & readable
+        const band = Math.floor(cursor / 3);
+        const lateral = ((cursor % 3) - 1) * 240 + (k % 2 === 0 ? -65 : 65);
+        const forwardDist = 560 + band * 340 + (cursor % 2) * 110;
+        const height = (cursor % 2 === 0 ? 1 : -1) * (42 + (cursor % 3) * 52);
+        const pos = new THREE.Vector3(
+          shipSafeSpawn.x + lateral,
+          shipSafeSpawn.y + height,
+          shipSafeSpawn.z - forwardDist,
+        );
+        mesh.position.copy(pos);
+        sectorDynamicGroup.add(mesh);
+
+        enemies.push({
+          id: eid,
+          zoneId: zone.id,
+          zoneCenter: pos.clone(),
+          name: `${cfg.displayName} #${k + 1}`,
+          role,
+          shipClass: cfg.shipClass,
+          isCorvette: role === 'medium_warship',
+          isLegendary: false,
+          root: mesh,
+          pos,
+          vel: new THREE.Vector3(),
+          health: scaledHp,
+          maxHealth: scaledHp,
+          shield: scaledShield,
+          maxShield: scaledShield,
+          empStunTimer: 0,
+          lastHitAge: 99,
+          destroyedFlashTimer: 0,
+          alive: true,
+          orbitAngle: cursor * 0.9,
+          orbitRadius: role === 'medium_warship' ? 220 : 280,
+          orbitHeight: height,
+          orbitSpeed:
+            (role === 'medium_warship'
+              ? 0.14
+              : role === 'bomber'
+                ? 0.2
+                : role === 'elite_ace'
+                  ? 0.58
+                  : 0.38) * (cursor % 2 === 0 ? 1 : -1),
+          flankPhase: cursor * 1.3,
+          squadSlot: k,
+          evasionTimer: 0,
+          aceFlareCooldown: role === 'elite_ace' ? 4.5 : 999,
+          fireCooldown: 1.55 + (cursor % 5) * 0.32,
+          missileCooldown: 8.5 + (cursor % 4) * 2.2,
+          escapeTimer: role === 'scout' ? 45 : 999,
+          aiAccumDt: 0,
+          maneuverState:
+            role === 'medium_warship'
+              ? 'straight_approach'
+              : initialManeuvers[cursor % initialManeuvers.length],
+          stateTimer: 2.2 + (cursor % 4) * 0.85,
+          strafeSign: cursor % 2 === 0 ? 1 : -1,
+          verticalSign: cursor % 3 === 0 ? 1 : -1,
+          currentBankRad: 0,
+        });
+        cursor++;
+      }
+    }
+  } else {
+    for (const zone of region.encounterZones) {
+      const zCenter = new THREE.Vector3(
+        activeCenter.x + zone.offsetFromRegionCenter[0],
+        activeCenter.y + zone.offsetFromRegionCenter[1],
+        activeCenter.z + zone.offsetFromRegionCenter[2],
+      );
+      const entries = Object.entries(zone.fighterMix) as Array<[EnemyFighterRole, number]>;
       for (const [role, rawCount] of entries) {
-        const count = Math.max(1, rawCount);
+        if (missionOverride?.missionNumber === 1 && role === 'medium_warship') {
+          continue;
+        }
+        const count = Math.max(
+          1,
+          Math.round(rawCount * (1 - decisionEffects.enemyReinforcementReduction * 0.5)),
+        );
         const cfg = ENEMY_FIGHTER_ROLES[role];
         const scaledHp = Math.round(cfg.baseHp * diffEnemyHpMult);
         const scaledShield = Math.round(cfg.baseShield * (0.82 + 0.18 * diffEnemyHpMult));
         for (let k = 0; k < count; k++) {
-          const zone = region.encounterZones[cursor % region.encounterZones.length];
-          const eid = `lvl_${levelOverride.id}_${role}_${k}`;
+          const eid = `fighter_${regionId}_${zone.id}_${role}_${k}`;
+          if (saved?.deadEnemyIds.has(eid)) {
+            cursor++;
+            continue;
+          }
           const mesh = buildAlienStarfighterMesh(role);
-          // Place level encounters along an exciting combat arc 520m–1650m ahead of spawn so action starts crisp & readable
-          const band = Math.floor(cursor / 3);
-          const lateral = ((cursor % 3) - 1) * 240 + (k % 2 === 0 ? -65 : 65);
-          const forwardDist = 560 + band * 340 + (cursor % 2) * 110;
-          const height = (cursor % 2 === 0 ? 1 : -1) * (42 + (cursor % 3) * 52);
+          const angle = ((k + cursor * 0.37) / Math.max(1, count)) * Math.PI * 2;
+          const radius = 240 + (cursor % 4) * 115;
+          const height = (cursor % 2 === 0 ? 1 : -1) * (36 + (cursor % 3) * 48);
           const pos = new THREE.Vector3(
-            shipSafeSpawn.x + lateral,
-            shipSafeSpawn.y + height,
-            shipSafeSpawn.z - forwardDist,
+            zCenter.x + Math.cos(angle) * radius,
+            zCenter.y + height,
+            zCenter.z + Math.sin(angle) * radius,
           );
           mesh.position.copy(pos);
           sectorDynamicGroup.add(mesh);
@@ -4910,7 +5056,7 @@ export function buildSpaceCombatTheater(
           enemies.push({
             id: eid,
             zoneId: zone.id,
-            zoneCenter: pos.clone(),
+            zoneCenter: zCenter.clone(),
             name: `${cfg.displayName} #${k + 1}`,
             role,
             shipClass: cfg.shipClass,
@@ -4927,8 +5073,8 @@ export function buildSpaceCombatTheater(
             lastHitAge: 99,
             destroyedFlashTimer: 0,
             alive: true,
-            orbitAngle: cursor * 0.9,
-            orbitRadius: role === 'medium_warship' ? 220 : 280,
+            orbitAngle: angle,
+            orbitRadius: role === 'medium_warship' ? radius * 0.72 : radius,
             orbitHeight: height,
             orbitSpeed:
               (role === 'medium_warship'
@@ -4942,9 +5088,9 @@ export function buildSpaceCombatTheater(
             squadSlot: k,
             evasionTimer: 0,
             aceFlareCooldown: role === 'elite_ace' ? 4.5 : 999,
-            fireCooldown: 1.55 + (cursor % 5) * 0.32,
+            fireCooldown: 1.45 + (cursor % 5) * 0.32,
             missileCooldown: 8.5 + (cursor % 4) * 2.2,
-            escapeTimer: role === 'scout' ? 45 : 999,
+            escapeTimer: role === 'scout' ? 42 : 999,
             aiAccumDt: 0,
             maneuverState:
               role === 'medium_warship'
@@ -4958,841 +5104,799 @@ export function buildSpaceCombatTheater(
           cursor++;
         }
       }
-    } else {
-      for (const zone of region.encounterZones) {
-        const zCenter = new THREE.Vector3(
-          activeCenter.x + zone.offsetFromRegionCenter[0],
-          activeCenter.y + zone.offsetFromRegionCenter[1],
-          activeCenter.z + zone.offsetFromRegionCenter[2],
-        );
-        const entries = Object.entries(zone.fighterMix) as Array<[EnemyFighterRole, number]>;
-        for (const [role, rawCount] of entries) {
-          if (missionOverride?.missionNumber === 1 && role === 'medium_warship') {
-            continue;
-          }
-          const count = Math.max(
-            1,
-            Math.round(rawCount * (1 - decisionEffects.enemyReinforcementReduction * 0.5)),
-          );
-          const cfg = ENEMY_FIGHTER_ROLES[role];
-          const scaledHp = Math.round(cfg.baseHp * diffEnemyHpMult);
-          const scaledShield = Math.round(cfg.baseShield * (0.82 + 0.18 * diffEnemyHpMult));
-          for (let k = 0; k < count; k++) {
-            const eid = `fighter_${regionId}_${zone.id}_${role}_${k}`;
-            if (saved?.deadEnemyIds.has(eid)) {
-              cursor++;
-              continue;
-            }
-            const mesh = buildAlienStarfighterMesh(role);
-            const angle = ((k + cursor * 0.37) / Math.max(1, count)) * Math.PI * 2;
-            const radius = 240 + (cursor % 4) * 115;
-            const height = (cursor % 2 === 0 ? 1 : -1) * (36 + (cursor % 3) * 48);
-            const pos = new THREE.Vector3(
-              zCenter.x + Math.cos(angle) * radius,
-              zCenter.y + height,
-              zCenter.z + Math.sin(angle) * radius,
-            );
-            mesh.position.copy(pos);
-            sectorDynamicGroup.add(mesh);
-
-            enemies.push({
-              id: eid,
-              zoneId: zone.id,
-              zoneCenter: zCenter.clone(),
-              name: `${cfg.displayName} #${k + 1}`,
-              role,
-              shipClass: cfg.shipClass,
-              isCorvette: role === 'medium_warship',
-              isLegendary: false,
-              root: mesh,
-              pos,
-              vel: new THREE.Vector3(),
-              health: scaledHp,
-              maxHealth: scaledHp,
-              shield: scaledShield,
-              maxShield: scaledShield,
-              empStunTimer: 0,
-              lastHitAge: 99,
-              destroyedFlashTimer: 0,
-              alive: true,
-              orbitAngle: angle,
-              orbitRadius: role === 'medium_warship' ? radius * 0.72 : radius,
-              orbitHeight: height,
-              orbitSpeed:
-                (role === 'medium_warship'
-                  ? 0.14
-                  : role === 'bomber'
-                    ? 0.2
-                    : role === 'elite_ace'
-                      ? 0.58
-                      : 0.38) * (cursor % 2 === 0 ? 1 : -1),
-              flankPhase: cursor * 1.3,
-              squadSlot: k,
-              evasionTimer: 0,
-              aceFlareCooldown: role === 'elite_ace' ? 4.5 : 999,
-              fireCooldown: 1.45 + (cursor % 5) * 0.32,
-              missileCooldown: 8.5 + (cursor % 4) * 2.2,
-              escapeTimer: role === 'scout' ? 42 : 999,
-              aiAccumDt: 0,
-              maneuverState:
-                role === 'medium_warship'
-                  ? 'straight_approach'
-                  : initialManeuvers[cursor % initialManeuvers.length],
-              stateTimer: 2.2 + (cursor % 4) * 0.85,
-              strafeSign: cursor % 2 === 0 ? 1 : -1,
-              verticalSign: cursor % 3 === 0 ? 1 : -1,
-              currentBankRad: 0,
-            });
-            cursor++;
-          }
-        }
-      }
     }
+  }
 
-    // Spawn Legendary Enemy Pilot Boss when specified by level or operation
-    const missionNum = levelOverride?.operationNumber ?? missionOverride?.missionNumber ?? 1;
-    const legendaryDef = levelOverride
-      ? levelOverride.legendaryPilotId
-        ? LEGENDARY_PILOTS.find((p) => p.id === levelOverride.legendaryPilotId) ?? null
-        : null
-      : getLegendaryPilotForMission(missionNum);
-    legendaryDefeatedInMission = false;
-    legendaryBonusSalvageEarned = 0;
+  // Spawn Legendary Enemy Pilot Boss when specified by level or operation
+  const missionNum = levelOverride?.operationNumber ?? missionOverride?.missionNumber ?? 1;
+  const legendaryDef = levelOverride
+    ? levelOverride.legendaryPilotId
+      ? LEGENDARY_PILOTS.find((p) => p.id === levelOverride.legendaryPilotId) ?? null
+      : null
+    : getLegendaryPilotForMission(missionNum);
+  legendaryDefeatedInMission = false;
+  legendaryBonusSalvageEarned = 0;
 
-    if (legendaryDef && !saved?.deadEnemyIds.has(`legend_${legendaryDef.id}`)) {
-      const cfg = ENEMY_FIGHTER_ROLES.elite_ace;
-      const lHp = Math.round(cfg.baseHp * legendaryDef.hpMultiplier * diffEnemyHpMult);
-      const lShield = Math.round(cfg.baseShield * legendaryDef.shieldMultiplier * (0.85 + 0.15 * diffEnemyHpMult));
-      const lMesh = buildAlienStarfighterMesh('elite_ace', legendaryDef);
-      const lPos = new THREE.Vector3(
-        shipSafeSpawn.x + 165,
-        shipSafeSpawn.y + 85,
-        shipSafeSpawn.z - 840,
-      );
-      lMesh.position.copy(lPos);
-      sectorDynamicGroup.add(lMesh);
-      enemies.push({
-        id: `legend_${legendaryDef.id}`,
-        zoneId: region.encounterZones[0].id,
-        zoneCenter: lPos.clone(),
-        name: `${legendaryDef.name} "${legendaryDef.callsign}"`,
-        role: 'elite_ace',
-        shipClass: 'fighter',
-        isCorvette: false,
-        isLegendary: true,
-        legendaryDef,
-        legendaryPhase2Triggered: false,
-        root: lMesh,
-        pos: lPos,
-        vel: new THREE.Vector3(),
-        health: lHp,
-        maxHealth: lHp,
-        shield: lShield,
-        maxShield: lShield,
-        empStunTimer: 0,
-        lastHitAge: 99,
-        destroyedFlashTimer: 0,
-        alive: true,
-        orbitAngle: 0,
-        orbitRadius: 280,
-        orbitHeight: 65,
-        orbitSpeed: 0.62,
-        flankPhase: 0.5,
-        squadSlot: 0,
-        evasionTimer: 0,
-        aceFlareCooldown: 4.0,
-        fireCooldown: 1.2,
-        missileCooldown: 7.5,
-        escapeTimer: 999,
-        aiAccumDt: 0,
-        maneuverState: 'high_speed_flyby',
-        stateTimer: 3.0,
-        strafeSign: 1,
-        verticalSign: 1,
-        currentBankRad: 0,
-      });
-      callbacks.onLegendaryPilotEvent?.('intro', legendaryDef);
-      emitDialogueLine('ace_intro', {
-        speaker: legendaryDef.name,
-        callsign: legendaryDef.callsign,
-        text: legendaryDef.introTransmission,
-      });
-      activeMissionEventBanner = `LEGENDARY ACE DETECTED: ${legendaryDef.name.toUpperCase()} "${legendaryDef.callsign}"`;
-      activeMissionEventTimer = 5.2;
-    }
-
-    // Reset Wingmen around ship spawn, Reinforcement Director & Scripted Mission Events
-    const totalWingmen = Math.min(wingmen.length, 3 + decisionEffects.extraAlliedFighters);
-    for (let i = 0; i < wingmen.length; i++) {
-      const w = wingmen[i];
-      w.active = i < totalWingmen;
-      w.hull = w.maxHull;
-      w.shield = w.maxShield;
-      w.kills = 0;
-      w.status = 'active';
-      w.pos.set(
-        shipSafeSpawn.x + w.formationOffset[0],
-        shipSafeSpawn.y + w.formationOffset[1],
-        shipSafeSpawn.z + w.formationOffset[2],
-      );
-      w.vel.set(0, 0, -90);
-      w.root.position.copy(w.pos);
-      w.root.visible = w.active;
-    }
-
-    initialRegionHostiles = Math.max(4, enemies.filter((e) => e.alive).length);
-    reinforcementDirector = createReinforcementDirector(
-      missionNum,
-      decisionEffects.enemyReinforcementReduction,
+  if (legendaryDef && !saved?.deadEnemyIds.has(`legend_${legendaryDef.id}`)) {
+    const cfg = ENEMY_FIGHTER_ROLES.elite_ace;
+    const lHp = Math.round(cfg.baseHp * legendaryDef.hpMultiplier * diffEnemyHpMult);
+    const lShield = Math.round(cfg.baseShield * legendaryDef.shieldMultiplier * (0.85 + 0.15 * diffEnemyHpMult));
+    const lMesh = buildAlienStarfighterMesh('elite_ace', legendaryDef);
+    const lPos = new THREE.Vector3(
+      shipSafeSpawn.x + 165,
+      shipSafeSpawn.y + 85,
+      shipSafeSpawn.z - 840,
     );
-    if (!preserveProgress) {
-      triggeredMissionEventIds.clear();
-      if (!legendaryDef) {
-        activeMissionEventBanner = null;
-        activeMissionEventTimer = 0;
-      }
-    }
-  };
-
-  const resetPlayerCombatState = (ship: ValkyrieSpacecraft, keepShipPosition = false) => {
-    const region = SPACE_REGIONS[currentRegionId];
-    const spec = getShipSpec();
-    const mods = computeEquippedUpgradeModifiers(spaceLoadout.equippedModules);
-    vitals.maxHull = Math.round(spec.maxHull * mods.hullMult);
-    vitals.maxShield = Math.round((spec.maxShield + (spaceLoadout.shieldLevel - 1) * 28) * mods.shieldMult);
-    vitals.shield = vitals.maxShield;
-    vitals.hull = Math.max(
-      Math.round(vitals.maxHull * 0.55),
-      Math.round(vitals.maxHull * (spaceLoadout.shipHullCondition / 100)),
-    );
-    vitals.engineIntegrity = 100;
-    vitals.controlIntegrity = 100;
-    vitals.weaponIntegrity = 100;
-    vitals.boostEnergy = 100;
-    vitals.weaponHeat = 0;
-    vitals.maxMissiles = Math.min(36, Math.max(6, spaceLoadout.missileCapacity + spec.missileCapacityBonus + mods.extraMissiles));
-    vitals.missiles = vitals.maxMissiles;
-    vitals.maxCountermeasures = 3 + spaceLoadout.countermeasureLevel;
-    vitals.countermeasures = vitals.maxCountermeasures;
-    vitals.repairKits = 2 + decisionEffects.extraRepairKits;
-    vitals.speed = 145;
-    incomingDamageAngleDeg = null;
-    incomingDamageIndicatorTimer = 0;
-    criticalAlertCooldown = 0;
-
-    instability = {
-      pitchShock: 0,
-      yawShock: 0,
-      rollShock: 0,
-      knockbackSpeed: 0,
-      alarmTimer: 0,
-    };
-    collisionSeverityFlash = null;
-    collisionWarningBanner = null;
-    collisionBannerTimer = 0;
-    weaponOverheated = false;
-    incomingMissile = false;
-    input.supercruise = false;
-    autopilotActive = false;
-    primaryCooldown = 0;
-    missileCooldown = 0;
-    flareCooldown = 0;
-    flareDecoyTimer = 0;
-    railChargeSec = 0;
-    railChargeAudioTick = 0;
-    hitMarkerTimer = 0;
-    hitMarkerKill = false;
-    missionFailedReported = false;
-    timeSinceDamaged = 10;
-
-    if (!keepShipPosition) {
-      // Clear any leftover projectiles or flares from prior sorties so every launch/retry is pristine
-      for (let i = projectiles.length - 1; i >= 0; i--) {
-        root.remove(projectiles[i].mesh);
-      }
-      projectiles.length = 0;
-      for (let i = decoyFlares.length - 1; i >= 0; i--) {
-        root.remove(decoyFlares[i].mesh);
-      }
-      decoyFlares.length = 0;
-
-      ship.root.position.set(
-        region.worldCenter[0] + region.spawnOffset[0],
-        region.worldCenter[1] + region.spawnOffset[1],
-        region.worldCenter[2] + region.spawnOffset[2],
-      );
-      ship.root.quaternion.setFromEuler(new THREE.Euler(-0.04, 0.04, 0));
-    }
-    prevShipPos.copy(ship.root.position);
-    ship.setShipClass(spaceLoadout.selectedShipId);
-    ship.setDamageVisuals(vitals.hull / vitals.maxHull, vitals.engineIntegrity / 100);
-    showToast(`${region.code}: ${region.label.toUpperCase()} — ${region.objectiveSummary.toUpperCase()}`, 3.4);
-  };
-
-  const travelToRegion = (
-    regionId: SpaceRegionId,
-    ship?: ValkyrieSpacecraft,
-    missionOverride?: CampaignMissionDef,
-    preserveProgress = false,
-    levelOverride: CampaignLevelDef | null = null,
-  ) => {
-    if (preserveProgress && currentRegionId !== regionId) {
-      persistCurrentRegionProgress();
-    } else if (!preserveProgress) {
-      savedRegionProgress.delete(regionId);
-    }
-
-    currentRegionId = regionId;
-    const region = SPACE_REGIONS[regionId];
-    if (regionId === 'debris_belt') currentEncounterId = 'outer_debris_belt';
-    else if (regionId === 'sovereign_defense_zone') currentEncounterId = 'dead_orbit';
-    else currentEncounterId = 'shattered_fleet';
-
-    activeMissionOverride = missionOverride ?? null;
-    activeLevelOverride = levelOverride ?? null;
-    activeExtLevel = levelOverride ? getExtinctionLevelById(levelOverride.id) : null;
-    activeCampaignMissionId = missionOverride?.id ?? `space_${regionId}`;
-    activeMissionCode = levelOverride?.code ?? missionOverride?.code ?? region.code;
-    activeMissionTitle = levelOverride?.name ?? missionOverride?.title ?? region.label;
-    missionCompleted = false;
-    missionFailedReported = false;
-    missionKills = 0;
-    subsystemsDestroyedCount = 0;
-    capitalShipsDestroyedCount = 0;
-    if (!preserveProgress) {
-      distanceTraveledMeters = 0;
-      shotsFired = 0;
-      shotsHit = 0;
-      sortieElapsedSec = 0;
-      repairKitsUsedInLevel = 0;
-      lockedTarget = null;
-      lockProgress = 0;
-      combatScoreState = createCombatScoreState();
-      dialogueDirector = createSquadronDialogueDirector();
-      nearMissCooldownSec = 0;
-      escortWarnedHalf = false;
-
-      // Configure level-specific objective timers & protected units
-      levelTimeLimitSec = levelOverride
-        ? getScaledLevelTimeLimitSec(levelOverride, activeDifficulty)
-        : null;
-      levelSurvivalTargetSec = levelOverride?.survivalDurationSec ?? null;
-      levelEscapeTimerSec = levelOverride
-        ? getScaledEscapeTimerSec(levelOverride, activeDifficulty)
-        : null;
-      if (levelOverride?.protectedEntityName && levelOverride.protectedMaxHp) {
-        protectedEntityName = levelOverride.protectedEntityName;
-        protectedEntityMaxHp = levelOverride.protectedMaxHp;
-        protectedEntityHp = levelOverride.protectedMaxHp;
-      } else {
-        protectedEntityName = null;
-        protectedEntityMaxHp = 0;
-        protectedEntityHp = 0;
-      }
-    }
-
-    spawnRegionEntities(regionId, activeMissionOverride, preserveProgress, activeLevelOverride);
-    callbacks.onRegionEntered?.(regionId);
-
-    const targetShip = ship ?? lastShipRef;
-    if (targetShip) {
-      const distToDestCenter = targetShip.root.position.distanceTo(activeCenter);
-      const crossedSeamlessly = preserveProgress && distToDestCenter < region.fieldRadius * 0.96;
-      resetPlayerCombatState(targetShip, crossedSeamlessly);
-      if (levelOverride && !preserveProgress) {
-        emitDialogueLine('level_start');
-      }
-    }
-  };
-
-  const setEncounter = (encounterId: SpaceEncounterId, ship?: ValkyrieSpacecraft) => {
-    currentEncounterId = encounterId;
-    const mapped = SPACE_ENCOUNTERS[encounterId].mappedRegionId;
-    travelToRegion(mapped, ship);
-  };
-
-  // Initialize Sector I by default
-  spawnRegionEntities(currentRegionId, null, false);
-
-  const selectWeapon = (weapon: SpaceWeaponId) => {
-    activeWeapon = weapon;
-    railChargeSec = 0;
-    showToast(`WEAPON: [${SPACE_WEAPONS[weapon].keyBind}] ${SPACE_WEAPONS[weapon].name.toUpperCase()}`, 1.7);
-  };
-
-  const cycleWeapon = () => {
-    const order: SpaceWeaponId[] = ['pulse', 'heavy_plasma', 'missile', 'emp', 'rail_cannon'];
-    const idx = order.indexOf(activeWeapon);
-    selectWeapon(order[(idx + 1) % order.length]);
-  };
-
-  const toggleSupercruise = (): boolean => {
-    input.supercruise = !input.supercruise;
-    if (input.supercruise) {
-      showToast('SUPERCRUISE DRIVE ENGAGED — LONG-DISTANCE CRUISE', 2.0);
-    } else {
-      autopilotActive = false;
-      showToast('SUPERCRUISE DISENGAGED — COMBAT THRUSTERS', 1.6);
-    }
-    return input.supercruise;
-  };
-
-  const toggleAutopilot = (): boolean => {
-    autopilotActive = !autopilotActive;
-    if (autopilotActive) {
-      input.supercruise = true;
-      showToast('NAV AUTOPILOT ENGAGED — STEERING TO ACTIVE WAYPOINT', 2.2);
-    } else {
-      input.supercruise = false;
-      showToast('MANUAL FLIGHT CONTROL RESTORED', 1.5);
-    }
-    return autopilotActive;
-  };
-
-  const clearFlightInputs = () => {
-    input.throttleForward = false;
-    input.throttleReverse = false;
-    input.strafeLeft = false;
-    input.strafeRight = false;
-    input.rollLeft = false;
-    input.rollRight = false;
-    input.boost = false;
-    input.brake = false;
-    input.pitchDelta = 0;
-    input.yawDelta = 0;
-    input.joyPitch = 0;
-    input.joyYaw = 0;
-    primaryFiring = false;
-    railChargeSec = 0;
-  };
-
-  const getHarvesterCoreWorldPos = (
-    coreId: HarvesterEnergyCoreState['id'],
-    out: THREE.Vector3,
-  ): boolean => {
-    const cm = activeCapitalShip?.harvesterCoreMeshes?.find((m) => m.id === coreId);
-    const coreState = activeBossSm?.harvesterCores.find((c) => c.id === coreId);
-    if (!cm || !coreState || coreState.destroyed) return false;
-    cm.coreMesh.getWorldPosition(out);
-    return true;
-  };
-
-  const cycleTarget = () => {
-    const targets: Array<
-      | { type: 'harvester_core'; core: HarvesterEnergyCoreState }
-      | { type: 'subsystem'; key: CapitalSubsystemKey }
-      | { type: 'fighter'; fighter: EnemyStarfighter }
-    > = [];
-    if (activeBossSm?.bossId === 'void_harvester' && activeCapitalShip && !activeCapitalShip.status.destroyed) {
-      for (const c of activeBossSm.harvesterCores) {
-        if (!c.destroyed) targets.push({ type: 'harvester_core', core: c });
-      }
-    }
-    if (activeCapitalShip && !activeCapitalShip.status.destroyed) {
-      CAPITAL_SUBSYSTEM_KEYS.forEach((k) => {
-        if (!activeCapitalShip!.status.subsystems[k].destroyed) {
-          targets.push({ type: 'subsystem', key: k });
-        }
-      });
-    }
-    for (const e of enemies) {
-      if (e.alive) targets.push({ type: 'fighter', fighter: e });
-    }
-    if (targets.length === 0) return;
-
-    let currentIdx = -1;
-    if (selectedHarvesterCoreId) {
-      currentIdx = targets.findIndex(
-        (t) => t.type === 'harvester_core' && t.core.id === selectedHarvesterCoreId,
-      );
-    } else if (selectedSubsystem && !lockedTarget) {
-      currentIdx = targets.findIndex((t) => t.type === 'subsystem' && t.key === selectedSubsystem);
-    } else if (lockedTarget) {
-      currentIdx = targets.findIndex((t) => t.type === 'fighter' && t.fighter.id === lockedTarget!.id);
-    }
-
-    const next = targets[(currentIdx + 1) % targets.length];
-    if (next.type === 'harvester_core') {
-      selectedHarvesterCoreId = next.core.id;
-      selectedSubsystem = null;
-      manualSubsystemLock = true;
-      lockedTarget = null;
-      lockProgress = 1.0;
-      showToast(`LOCKED HARVESTER CORE: ${next.core.label.toUpperCase()}`, 2.0);
-    } else if (next.type === 'subsystem') {
-      selectedHarvesterCoreId = null;
-      selectedSubsystem = next.key;
-      manualSubsystemLock = true;
-      lockedTarget = null;
-      lockProgress = 1.0;
-      const subLabel = activeCapitalShip!.status.subsystems[next.key].label;
-      showToast(`LOCKED SUBSYSTEM: ${activeCapitalShip!.status.name.toUpperCase()} -> ${subLabel.toUpperCase()}`, 2.0);
-    } else {
-      selectedHarvesterCoreId = null;
-      selectedSubsystem = null;
-      manualSubsystemLock = false;
-      lockedTarget = next.fighter;
-      lockProgress = 0.85;
-      showToast(
-        `TARGET LOCKED: ${next.fighter.name.toUpperCase()} [${getAnyEnemyRoleConfig(next.fighter.role).badge}]`,
-        1.8,
-      );
-    }
-    callbacks.onMissileLock?.();
-  };
-
-  const reportMissionFailure = (cause: MissionFailureCause) => {
-    if (missionFailedReported || missionCompleted) return;
-    missionFailedReported = true;
-    clearFlightInputs();
-    emitDialogueLine('level_failure');
-    callbacks.onMissionFailed?.({
-      cause,
-      elapsedSec: Math.max(1, Math.round(sortieElapsedSec)),
-      spaceKills: missionKills,
-      subsystemsDestroyed: subsystemsDestroyedCount,
-      hostilesRemaining: enemies.filter((e) => e.alive).length,
+    lMesh.position.copy(lPos);
+    sectorDynamicGroup.add(lMesh);
+    enemies.push({
+      id: `legend_${legendaryDef.id}`,
+      zoneId: region.encounterZones[0].id,
+      zoneCenter: lPos.clone(),
+      name: `${legendaryDef.name} "${legendaryDef.callsign}"`,
+      role: 'elite_ace',
+      shipClass: 'fighter',
+      isCorvette: false,
+      isLegendary: true,
+      legendaryDef,
+      legendaryPhase2Triggered: false,
+      root: lMesh,
+      pos: lPos,
+      vel: new THREE.Vector3(),
+      health: lHp,
+      maxHealth: lHp,
+      shield: lShield,
+      maxShield: lShield,
+      empStunTimer: 0,
+      lastHitAge: 99,
+      destroyedFlashTimer: 0,
+      alive: true,
+      orbitAngle: 0,
+      orbitRadius: 280,
+      orbitHeight: 65,
+      orbitSpeed: 0.62,
+      flankPhase: 0.5,
+      squadSlot: 0,
+      evasionTimer: 0,
+      aceFlareCooldown: 4.0,
+      fireCooldown: 1.2,
+      missileCooldown: 7.5,
+      escapeTimer: 999,
+      aiAccumDt: 0,
+      maneuverState: 'high_speed_flyby',
+      stateTimer: 3.0,
+      strafeSign: 1,
+      verticalSign: 1,
+      currentBankRad: 0,
     });
-  };
+    callbacks.onLegendaryPilotEvent?.('intro', legendaryDef);
+    emitDialogueLine('ace_intro', {
+      speaker: legendaryDef.name,
+      callsign: legendaryDef.callsign,
+      text: legendaryDef.introTransmission,
+    });
+    activeMissionEventBanner = `LEGENDARY ACE DETECTED: ${legendaryDef.name.toUpperCase()} "${legendaryDef.callsign}"`;
+    activeMissionEventTimer = 5.2;
+  }
 
-  const checkSpaceMissionCompletion = (forceSurvivalClear = false) => {
-    if (missionCompleted || vitals.hull <= 0) return;
-    const fightersLeft = enemies.filter((e) => e.alive).length;
-    const isFlagshipBoss =
-      activeCapitalShip?.status.shipClass === 'sovereign_flagship' ||
-      Boolean(activeExtLevel?.bossId);
-    const requiredSubs = activeLevelOverride?.requiredSubsystems ?? 3;
-    const capDone =
-      !activeCapitalShip ||
-      activeCapitalShip.status.destroyed ||
-      (!isFlagshipBoss &&
-        Object.values(activeCapitalShip.status.subsystems).filter((s) => s.destroyed).length >= requiredSubs);
+  // Reset Wingmen around ship spawn, Reinforcement Director & Scripted Mission Events
+  const totalWingmen = Math.min(wingmen.length, 3 + decisionEffects.extraAlliedFighters);
+  for (let i = 0; i < wingmen.length; i++) {
+    const w = wingmen[i];
+    w.active = i < totalWingmen;
+    w.hull = w.maxHull;
+    w.shield = w.maxShield;
+    w.kills = 0;
+    w.status = 'active';
+    w.pos.set(
+      shipSafeSpawn.x + w.formationOffset[0],
+      shipSafeSpawn.y + w.formationOffset[1],
+      shipSafeSpawn.z + w.formationOffset[2],
+    );
+    w.vel.set(0, 0, -90);
+    w.root.position.copy(w.pos);
+    w.root.visible = w.active;
+  }
 
-    const extStagesDone = !battleDirector || battleDirector.completed;
-    const extBossDone =
-      !activeBossSm || (activeBossSm.defeated && !activeBossSm.meltdownActive);
-    const extExtractionEscape = Boolean(activeExtLevel?.extractionRequired && extractionReached);
-
-    const isCompleteNow = activeExtLevel
-      ? extExtractionEscape ||
-        (extStagesDone && extBossDone && fightersLeft === 0 && capDone && !activeExtLevel.extractionRequired)
-      : forceSurvivalClear || (fightersLeft === 0 && capDone);
-
-    if (isCompleteNow) {
-      missionCompleted = true;
-      clearFlightInputs();
-      const hullRemainingPct = Math.round((vitals.hull / Math.max(1, vitals.maxHull)) * 100);
-      const wingmenDisabled = wingmen.filter((w) => w.active && w.status === 'disabled').length;
-      const protectedHpPct =
-        protectedEntityMaxHp > 0
-          ? Math.max(0, Math.round((protectedEntityHp / protectedEntityMaxHp) * 100))
-          : null;
-      emitDialogueLine('level_victory');
-      showToast(`${activeMissionCode} SECURED — MISSION COMPLETE`, 4.0);
-      callbacks.onMissionComplete?.(
-        activeCampaignMissionId,
-        missionKills,
-        subsystemsDestroyedCount,
-        capitalShipsDestroyedCount,
-        Number((distanceTraveledMeters / 1000).toFixed(1)),
-        {
-          elapsedSec: Math.max(1, Math.round(sortieElapsedSec)),
-          shotsFired,
-          shotsHit,
-          hullRemainingPct,
-          legendaryDefeated: legendaryDefeatedInMission,
-          wingmenDisabled,
-          bonusSalvage: legendaryBonusSalvageEarned,
-          levelId: activeLevelOverride?.id ?? null,
-          combatScore: combatScoreState.score,
-          maxCombo: Math.max(1, combatScoreState.maxCombo),
-          protectedHpPct,
-          repairKitsUsed: repairKitsUsedInLevel,
-          nearMissCount: combatScoreState.nearMissCount,
-          missilesEvaded: combatScoreState.missilesEvaded,
-        },
-      );
+  initialRegionHostiles = Math.max(4, enemies.filter((e) => e.alive).length);
+  reinforcementDirector = createReinforcementDirector(
+    missionNum,
+    decisionEffects.enemyReinforcementReduction,
+  );
+  if (!preserveProgress) {
+    triggeredMissionEventIds.clear();
+    if (!legendaryDef) {
+      activeMissionEventBanner = null;
+      activeMissionEventTimer = 0;
     }
-  };
+  }
+};
 
-  const forceCompleteMission = () => {
-    if (missionCompleted) return;
+const resetPlayerCombatState = (ship: ValkyrieSpacecraft, keepShipPosition = false) => {
+  const region = SPACE_REGIONS[currentRegionId];
+  const spec = getShipSpec();
+  const mods = computeEquippedUpgradeModifiers(spaceLoadout.equippedModules);
+  vitals.maxHull = Math.round(spec.maxHull * mods.hullMult);
+  vitals.maxShield = Math.round((spec.maxShield + (spaceLoadout.shieldLevel - 1) * 28) * mods.shieldMult);
+  vitals.shield = vitals.maxShield;
+  vitals.hull = Math.max(
+    Math.round(vitals.maxHull * 0.55),
+    Math.round(vitals.maxHull * (spaceLoadout.shipHullCondition / 100)),
+  );
+  vitals.engineIntegrity = 100;
+  vitals.controlIntegrity = 100;
+  vitals.weaponIntegrity = 100;
+  vitals.boostEnergy = 100;
+  vitals.weaponHeat = 0;
+  vitals.maxMissiles = Math.min(36, Math.max(6, spaceLoadout.missileCapacity + spec.missileCapacityBonus + mods.extraMissiles));
+  vitals.missiles = vitals.maxMissiles;
+  vitals.maxCountermeasures = 3 + spaceLoadout.countermeasureLevel;
+  vitals.countermeasures = vitals.maxCountermeasures;
+  vitals.repairKits = 2 + decisionEffects.extraRepairKits;
+  vitals.speed = 145;
+  incomingDamageAngleDeg = null;
+  incomingDamageIndicatorTimer = 0;
+  criticalAlertCooldown = 0;
+
+  instability = {
+    pitchShock: 0,
+    yawShock: 0,
+    rollShock: 0,
+    knockbackSpeed: 0,
+    alarmTimer: 0,
+  };
+  collisionSeverityFlash = null;
+  collisionWarningBanner = null;
+  collisionBannerTimer = 0;
+  weaponOverheated = false;
+  incomingMissile = false;
+  input.supercruise = false;
+  autopilotActive = false;
+  primaryCooldown = 0;
+  missileCooldown = 0;
+  flareCooldown = 0;
+  flareDecoyTimer = 0;
+  railChargeSec = 0;
+  railChargeAudioTick = 0;
+  hitMarkerTimer = 0;
+  hitMarkerKill = false;
+  missionFailedReported = false;
+  timeSinceDamaged = 10;
+
+  if (!keepShipPosition) {
+    // Clear any leftover projectiles or flares from prior sorties so every launch/retry is pristine
+    for (let i = projectiles.length - 1; i >= 0; i--) {
+      root.remove(projectiles[i].mesh);
+    }
+    projectiles.length = 0;
+    for (let i = decoyFlares.length - 1; i >= 0; i--) {
+      root.remove(decoyFlares[i].mesh);
+    }
+    decoyFlares.length = 0;
+
+    ship.root.position.set(
+      region.worldCenter[0] + region.spawnOffset[0],
+      region.worldCenter[1] + region.spawnOffset[1],
+      region.worldCenter[2] + region.spawnOffset[2],
+    );
+    ship.root.quaternion.setFromEuler(new THREE.Euler(-0.04, 0.04, 0));
+    ship.resetCamera?.();
+  }
+  prevShipPos.copy(ship.root.position);
+  ship.setShipClass(spaceLoadout.selectedShipId);
+  ship.setDamageVisuals(vitals.hull / vitals.maxHull, vitals.engineIntegrity / 100);
+  showToast(`${region.code}: ${region.label.toUpperCase()} — ${region.objectiveSummary.toUpperCase()}`, 3.4);
+};
+
+const travelToRegion = (
+  regionId: SpaceRegionId,
+  ship?: ValkyrieSpacecraft,
+  missionOverride?: CampaignMissionDef,
+  preserveProgress = false,
+  levelOverride: CampaignLevelDef | null = null,
+) => {
+  if (preserveProgress && currentRegionId !== regionId) {
+    persistCurrentRegionProgress();
+  } else if (!preserveProgress) {
+    savedRegionProgress.delete(regionId);
+  }
+
+  currentRegionId = regionId;
+  const region = SPACE_REGIONS[regionId];
+  if (regionId === 'debris_belt') currentEncounterId = 'outer_debris_belt';
+  else if (regionId === 'sovereign_defense_zone') currentEncounterId = 'dead_orbit';
+  else currentEncounterId = 'shattered_fleet';
+
+  activeMissionOverride = missionOverride ?? null;
+  activeLevelOverride = levelOverride ?? null;
+  activeExtLevel = levelOverride ? getExtinctionLevelById(levelOverride.id) : null;
+  activeCampaignMissionId = missionOverride?.id ?? `space_${regionId}`;
+  activeMissionCode = levelOverride?.code ?? missionOverride?.code ?? region.code;
+  activeMissionTitle = levelOverride?.name ?? missionOverride?.title ?? region.label;
+  missionCompleted = false;
+  missionFailedReported = false;
+  missionKills = 0;
+  subsystemsDestroyedCount = 0;
+  capitalShipsDestroyedCount = 0;
+  if (!preserveProgress) {
+    distanceTraveledMeters = 0;
+    shotsFired = 0;
+    shotsHit = 0;
+    sortieElapsedSec = 0;
+    repairKitsUsedInLevel = 0;
+    lockedTarget = null;
+    lockProgress = 0;
+    combatScoreState = createCombatScoreState();
+    dialogueDirector = createSquadronDialogueDirector();
+    nearMissCooldownSec = 0;
+    escortWarnedHalf = false;
+
+    // Configure level-specific objective timers & protected units
+    levelTimeLimitSec = levelOverride
+      ? getScaledLevelTimeLimitSec(levelOverride, activeDifficulty)
+      : null;
+    levelSurvivalTargetSec = levelOverride?.survivalDurationSec ?? null;
+    levelEscapeTimerSec = levelOverride
+      ? getScaledEscapeTimerSec(levelOverride, activeDifficulty)
+      : null;
+    if (levelOverride?.protectedEntityName && levelOverride.protectedMaxHp) {
+      protectedEntityName = levelOverride.protectedEntityName;
+      protectedEntityMaxHp = levelOverride.protectedMaxHp;
+      protectedEntityHp = levelOverride.protectedMaxHp;
+    } else {
+      protectedEntityName = null;
+      protectedEntityMaxHp = 0;
+      protectedEntityHp = 0;
+    }
+  }
+
+  spawnRegionEntities(regionId, activeMissionOverride, preserveProgress, activeLevelOverride);
+  callbacks.onRegionEntered?.(regionId);
+
+  const targetShip = ship ?? lastShipRef;
+  if (targetShip) {
+    const distToDestCenter = targetShip.root.position.distanceTo(activeCenter);
+    const crossedSeamlessly = preserveProgress && distToDestCenter < region.fieldRadius * 0.96;
+    resetPlayerCombatState(targetShip, crossedSeamlessly);
+    if (levelOverride && !preserveProgress) {
+      emitDialogueLine('level_start');
+    }
+  }
+};
+
+const setEncounter = (encounterId: SpaceEncounterId, ship?: ValkyrieSpacecraft) => {
+  currentEncounterId = encounterId;
+  const mapped = SPACE_ENCOUNTERS[encounterId].mappedRegionId;
+  travelToRegion(mapped, ship);
+};
+
+// Initialize Sector I by default
+spawnRegionEntities(currentRegionId, null, false);
+
+const selectWeapon = (weapon: SpaceWeaponId) => {
+  activeWeapon = weapon;
+  railChargeSec = 0;
+  showToast(`WEAPON: [${SPACE_WEAPONS[weapon].keyBind}] ${SPACE_WEAPONS[weapon].name.toUpperCase()}`, 1.7);
+};
+
+const cycleWeapon = () => {
+  const order: SpaceWeaponId[] = ['pulse', 'heavy_plasma', 'missile', 'emp', 'rail_cannon'];
+  const idx = order.indexOf(activeWeapon);
+  selectWeapon(order[(idx + 1) % order.length]);
+};
+
+const toggleSupercruise = (): boolean => {
+  input.supercruise = !input.supercruise;
+  if (input.supercruise) {
+    showToast('SUPERCRUISE DRIVE ENGAGED — LONG-DISTANCE CRUISE', 2.0);
+  } else {
+    autopilotActive = false;
+    showToast('SUPERCRUISE DISENGAGED — COMBAT THRUSTERS', 1.6);
+  }
+  return input.supercruise;
+};
+
+const toggleAutopilot = (): boolean => {
+  autopilotActive = !autopilotActive;
+  if (autopilotActive) {
+    input.supercruise = true;
+    showToast('NAV AUTOPILOT ENGAGED — STEERING TO ACTIVE WAYPOINT', 2.2);
+  } else {
+    input.supercruise = false;
+    showToast('MANUAL FLIGHT CONTROL RESTORED', 1.5);
+  }
+  return autopilotActive;
+};
+
+const clearFlightInputs = () => {
+  input.throttleForward = false;
+  input.throttleReverse = false;
+  input.strafeLeft = false;
+  input.strafeRight = false;
+  input.rollLeft = false;
+  input.rollRight = false;
+  input.boost = false;
+  input.brake = false;
+  input.pitchDelta = 0;
+  input.yawDelta = 0;
+  input.joyPitch = 0;
+  input.joyYaw = 0;
+  primaryFiring = false;
+  railChargeSec = 0;
+};
+
+const getHarvesterCoreWorldPos = (
+  coreId: HarvesterEnergyCoreState['id'],
+  out: THREE.Vector3,
+): boolean => {
+  const cm = activeCapitalShip?.harvesterCoreMeshes?.find((m) => m.id === coreId);
+  const coreState = activeBossSm?.harvesterCores.find((c) => c.id === coreId);
+  if (!cm || !coreState || coreState.destroyed) return false;
+  cm.coreMesh.getWorldPosition(out);
+  return true;
+};
+
+const cycleTarget = () => {
+  const targets: Array<
+    | { type: 'harvester_core'; core: HarvesterEnergyCoreState }
+    | { type: 'subsystem'; key: CapitalSubsystemKey }
+    | { type: 'fighter'; fighter: EnemyStarfighter }
+  > = [];
+  if (activeBossSm?.bossId === 'void_harvester' && activeCapitalShip && !activeCapitalShip.status.destroyed) {
+    for (const c of activeBossSm.harvesterCores) {
+      if (!c.destroyed) targets.push({ type: 'harvester_core', core: c });
+    }
+  }
+  if (activeCapitalShip && !activeCapitalShip.status.destroyed) {
+    CAPITAL_SUBSYSTEM_KEYS.forEach((k) => {
+      if (!activeCapitalShip!.status.subsystems[k].destroyed) {
+        targets.push({ type: 'subsystem', key: k });
+      }
+    });
+  }
+  for (const e of enemies) {
+    if (e.alive) targets.push({ type: 'fighter', fighter: e });
+  }
+  if (targets.length === 0) return;
+
+  let currentIdx = -1;
+  if (selectedHarvesterCoreId) {
+    currentIdx = targets.findIndex(
+      (t) => t.type === 'harvester_core' && t.core.id === selectedHarvesterCoreId,
+    );
+  } else if (selectedSubsystem && !lockedTarget) {
+    currentIdx = targets.findIndex((t) => t.type === 'subsystem' && t.key === selectedSubsystem);
+  } else if (lockedTarget) {
+    currentIdx = targets.findIndex((t) => t.type === 'fighter' && t.fighter.id === lockedTarget!.id);
+  }
+
+  const next = targets[(currentIdx + 1) % targets.length];
+  if (next.type === 'harvester_core') {
+    selectedHarvesterCoreId = next.core.id;
+    selectedSubsystem = null;
+    manualSubsystemLock = true;
+    lockedTarget = null;
+    lockProgress = 1.0;
+    showToast(`LOCKED HARVESTER CORE: ${next.core.label.toUpperCase()}`, 2.0);
+  } else if (next.type === 'subsystem') {
+    selectedHarvesterCoreId = null;
+    selectedSubsystem = next.key;
+    manualSubsystemLock = true;
+    lockedTarget = null;
+    lockProgress = 1.0;
+    const subLabel = activeCapitalShip!.status.subsystems[next.key].label;
+    showToast(`LOCKED SUBSYSTEM: ${activeCapitalShip!.status.name.toUpperCase()} -> ${subLabel.toUpperCase()}`, 2.0);
+  } else {
+    selectedHarvesterCoreId = null;
+    selectedSubsystem = null;
+    manualSubsystemLock = false;
+    lockedTarget = next.fighter;
+    lockProgress = 0.85;
+    showToast(
+      `TARGET LOCKED: ${next.fighter.name.toUpperCase()} [${getAnyEnemyRoleConfig(next.fighter.role).badge}]`,
+      1.8,
+    );
+  }
+  callbacks.onMissileLock?.();
+};
+
+const reportMissionFailure = (cause: MissionFailureCause) => {
+  if (missionFailedReported || missionCompleted) return;
+  missionFailedReported = true;
+  clearFlightInputs();
+  emitDialogueLine('level_failure');
+  callbacks.onMissionFailed?.({
+    cause,
+    elapsedSec: Math.max(1, Math.round(sortieElapsedSec)),
+    spaceKills: missionKills,
+    subsystemsDestroyed: subsystemsDestroyedCount,
+    hostilesRemaining: enemies.filter((e) => e.alive).length,
+  });
+};
+
+const checkSpaceMissionCompletion = (forceSurvivalClear = false) => {
+  if (missionCompleted || vitals.hull <= 0) return;
+  const fightersLeft = enemies.filter((e) => e.alive).length;
+  const isFlagshipBoss =
+    activeCapitalShip?.status.shipClass === 'sovereign_flagship' ||
+    Boolean(activeExtLevel?.bossId);
+  const requiredSubs = activeLevelOverride?.requiredSubsystems ?? 3;
+  const capDone =
+    !activeCapitalShip ||
+    activeCapitalShip.status.destroyed ||
+    (!isFlagshipBoss &&
+      Object.values(activeCapitalShip.status.subsystems).filter((s) => s.destroyed).length >= requiredSubs);
+
+  const extStagesDone = !battleDirector || battleDirector.completed;
+  const extBossDone =
+    !activeBossSm || (activeBossSm.defeated && !activeBossSm.meltdownActive);
+  const extExtractionEscape = Boolean(activeExtLevel?.extractionRequired && extractionReached);
+
+  const isCompleteNow = activeExtLevel
+    ? extExtractionEscape ||
+    (extStagesDone && extBossDone && fightersLeft === 0 && capDone && !activeExtLevel.extractionRequired)
+    : forceSurvivalClear || (fightersLeft === 0 && capDone);
+
+  if (isCompleteNow) {
     missionCompleted = true;
     clearFlightInputs();
-    const hullRemainingPct = Math.max(5, Math.round((vitals.hull / Math.max(1, vitals.maxHull)) * 100));
+    const hullRemainingPct = Math.round((vitals.hull / Math.max(1, vitals.maxHull)) * 100);
     const wingmenDisabled = wingmen.filter((w) => w.active && w.status === 'disabled').length;
     const protectedHpPct =
       protectedEntityMaxHp > 0
-        ? Math.max(75, Math.round((protectedEntityHp / protectedEntityMaxHp) * 100))
+        ? Math.max(0, Math.round((protectedEntityHp / protectedEntityMaxHp) * 100))
         : null;
+    emitDialogueLine('level_victory');
     showToast(`${activeMissionCode} SECURED — MISSION COMPLETE`, 4.0);
     callbacks.onMissionComplete?.(
       activeCampaignMissionId,
-      Math.max(5, missionKills),
-      Math.max(activeCapitalShip ? 3 : 0, subsystemsDestroyedCount),
-      Math.max(activeCapitalShip ? 1 : 0, capitalShipsDestroyedCount),
-      Number(Math.max(4.5, distanceTraveledMeters / 1000).toFixed(1)),
+      missionKills,
+      subsystemsDestroyedCount,
+      capitalShipsDestroyedCount,
+      Number((distanceTraveledMeters / 1000).toFixed(1)),
       {
-        elapsedSec: Math.max(42, Math.round(sortieElapsedSec)),
-        shotsFired: Math.max(24, shotsFired),
-        shotsHit: Math.max(16, shotsHit),
+        elapsedSec: Math.max(1, Math.round(sortieElapsedSec)),
+        shotsFired,
+        shotsHit,
         hullRemainingPct,
         legendaryDefeated: legendaryDefeatedInMission,
         wingmenDisabled,
         bonusSalvage: legendaryBonusSalvageEarned,
         levelId: activeLevelOverride?.id ?? null,
-        combatScore: Math.max(1850, combatScoreState.score),
-        maxCombo: Math.max(4, combatScoreState.maxCombo),
+        combatScore: combatScoreState.score,
+        maxCombo: Math.max(1, combatScoreState.maxCombo),
         protectedHpPct,
         repairKitsUsed: repairKitsUsedInLevel,
         nearMissCount: combatScoreState.nearMissCount,
         missilesEvaded: combatScoreState.missilesEvaded,
       },
     );
+  }
+};
+
+const forceCompleteMission = () => {
+  if (missionCompleted) return;
+  missionCompleted = true;
+  clearFlightInputs();
+  const hullRemainingPct = Math.max(5, Math.round((vitals.hull / Math.max(1, vitals.maxHull)) * 100));
+  const wingmenDisabled = wingmen.filter((w) => w.active && w.status === 'disabled').length;
+  const protectedHpPct =
+    protectedEntityMaxHp > 0
+      ? Math.max(75, Math.round((protectedEntityHp / protectedEntityMaxHp) * 100))
+      : null;
+  showToast(`${activeMissionCode} SECURED — MISSION COMPLETE`, 4.0);
+  callbacks.onMissionComplete?.(
+    activeCampaignMissionId,
+    Math.max(5, missionKills),
+    Math.max(activeCapitalShip ? 3 : 0, subsystemsDestroyedCount),
+    Math.max(activeCapitalShip ? 1 : 0, capitalShipsDestroyedCount),
+    Number(Math.max(4.5, distanceTraveledMeters / 1000).toFixed(1)),
+    {
+      elapsedSec: Math.max(42, Math.round(sortieElapsedSec)),
+      shotsFired: Math.max(24, shotsFired),
+      shotsHit: Math.max(16, shotsHit),
+      hullRemainingPct,
+      legendaryDefeated: legendaryDefeatedInMission,
+      wingmenDisabled,
+      bonusSalvage: legendaryBonusSalvageEarned,
+      levelId: activeLevelOverride?.id ?? null,
+      combatScore: Math.max(1850, combatScoreState.score),
+      maxCombo: Math.max(4, combatScoreState.maxCombo),
+      protectedHpPct,
+      repairKitsUsed: repairKitsUsedInLevel,
+      nearMissCount: combatScoreState.nearMissCount,
+      missilesEvaded: combatScoreState.missilesEvaded,
+    },
+  );
+};
+
+const handleAsteroidImpact = (
+  ship: ValkyrieSpacecraft,
+  impactNormal: THREE.Vector3,
+  asteroidMass: number,
+  asteroidRadius: number,
+  relativeSpeed: number,
+  impactCosine: number,
+  hitZone: ShipImpactZone,
+) => {
+  const res = computeAsteroidCollision({
+    asteroidMass,
+    asteroidRadius,
+    relativeSpeed,
+    impactCosine,
+    hitZone,
+    vitals,
+  });
+
+  timeSinceDamaged = 0;
+  vitals.shield = res.shield;
+  vitals.hull = res.hull;
+  vitals.engineIntegrity = res.engineIntegrity;
+  vitals.controlIntegrity = res.controlIntegrity;
+  vitals.weaponIntegrity = res.weaponIntegrity;
+  vitals.speed = Math.max(18, vitals.speed * (res.severity === 'severe' ? 0.35 : 0.65));
+  input.supercruise = false;
+  autopilotActive = false;
+
+  knockbackDir.copy(impactNormal).normalize();
+  instability = {
+    pitchShock: (Math.random() > 0.5 ? 1 : -1) * res.pitchShock,
+    yawShock: (Math.random() > 0.5 ? 1 : -1) * res.yawShock,
+    rollShock: (Math.random() > 0.5 ? 1 : -1) * res.rollShock,
+    knockbackSpeed: res.knockbackSpeed,
+    alarmTimer: res.severity === 'severe' ? 3.2 : 2.0,
   };
 
-  const handleAsteroidImpact = (
-    ship: ValkyrieSpacecraft,
-    impactNormal: THREE.Vector3,
-    asteroidMass: number,
-    asteroidRadius: number,
-    relativeSpeed: number,
-    impactCosine: number,
-    hitZone: ShipImpactZone,
-  ) => {
-    const res = computeAsteroidCollision({
-      asteroidMass,
-      asteroidRadius,
-      relativeSpeed,
-      impactCosine,
-      hitZone,
-      vitals,
-    });
+  ship.addCameraShake(res.cameraShake);
+  ship.setDamageVisuals(vitals.hull / vitals.maxHull, vitals.engineIntegrity / 100);
 
-    timeSinceDamaged = 0;
-    vitals.shield = res.shield;
-    vitals.hull = res.hull;
-    vitals.engineIntegrity = res.engineIntegrity;
-    vitals.controlIntegrity = res.controlIntegrity;
-    vitals.weaponIntegrity = res.weaponIntegrity;
-    vitals.speed = Math.max(18, vitals.speed * (res.severity === 'severe' ? 0.35 : 0.65));
-    input.supercruise = false;
-    autopilotActive = false;
+  const contactPt = ship.root.position.clone().addScaledVector(impactNormal, -5.2);
+  explosions.spawnExplosion(
+    contactPt,
+    res.severity === 'severe' ? 2.5 : res.severity === 'medium' ? 1.6 : 0.95,
+    { isSpace: true, colorHex: 0xffb862 },
+  );
 
-    knockbackDir.copy(impactNormal).normalize();
-    instability = {
-      pitchShock: (Math.random() > 0.5 ? 1 : -1) * res.pitchShock,
-      yawShock: (Math.random() > 0.5 ? 1 : -1) * res.yawShock,
-      rollShock: (Math.random() > 0.5 ? 1 : -1) * res.rollShock,
-      knockbackSpeed: res.knockbackSpeed,
-      alarmTimer: res.severity === 'severe' ? 3.2 : 2.0,
-    };
+  collisionSeverityFlash = res.severity;
+  collisionBannerTimer = res.severity === 'severe' ? 3.2 : 2.2;
+  collisionWarningBanner =
+    res.severity === 'severe'
+      ? `SEVERE ASTEROID IMPACT (${res.hitZone.toUpperCase()}) — USE NANITE REPAIR [H]`
+      : res.severity === 'medium'
+        ? `MEDIUM ASTEROID COLLISION — ${res.hitZone.toUpperCase()} DAMAGED`
+        : `GLANCING ASTEROID GRAZE — SHIELDS ABSORBED IMPACT`;
+  showToast(collisionWarningBanner, 2.8);
 
-    ship.addCameraShake(res.cameraShake);
-    ship.setDamageVisuals(vitals.hull / vitals.maxHull, vitals.engineIntegrity / 100);
+  if (res.destroyed) {
+    explosions.spawnExplosion(ship.root.position.clone(), 3.8, { isSpace: true });
+    showToast(`${getShipSpec().name.toUpperCase()} DESTROYED — HULL BREACH`, 3.2);
+    reportMissionFailure('asteroid_collision');
+  }
 
-    const contactPt = ship.root.position.clone().addScaledVector(impactNormal, -5.2);
-    explosions.spawnExplosion(
-      contactPt,
-      res.severity === 'severe' ? 2.5 : res.severity === 'medium' ? 1.6 : 0.95,
-      { isSpace: true, colorHex: 0xffb862 },
+  callbacks.onAsteroidCollision?.(res.severity, res.hitZone, res.destroyed);
+};
+
+const useRepairKit = (): boolean => {
+  if (vitals.hull <= 0 || vitals.repairKits <= 0) return false;
+  if (
+    vitals.hull >= vitals.maxHull &&
+    vitals.engineIntegrity >= 100 &&
+    vitals.controlIntegrity >= 100
+  ) {
+    return false;
+  }
+  vitals.repairKits--;
+  const rep = applyShipRepair(vitals, 45, 45);
+  vitals.hull = rep.hull;
+  vitals.shield = rep.shield;
+  vitals.engineIntegrity = rep.engineIntegrity;
+  vitals.controlIntegrity = rep.controlIntegrity;
+  vitals.weaponIntegrity = rep.weaponIntegrity;
+  repairKitsUsedInLevel += 1;
+  instability.pitchShock *= 0.2;
+  instability.yawShock *= 0.2;
+  instability.rollShock *= 0.2;
+  lastShipRef?.setDamageVisuals(vitals.hull / vitals.maxHull, vitals.engineIntegrity / 100);
+  showToast(`NANITE REPAIR DEPLOYED (${vitals.repairKits} KITS LEFT)`, 2.2);
+  callbacks.onShipRepaired?.('kit');
+  return true;
+};
+
+const fireMissile = (ship?: ValkyrieSpacecraft): boolean => {
+  const s = ship ?? lastShipRef;
+  if (!s || missionCompleted) return false;
+  shipForward.set(0, 0, -1).applyQuaternion(s.root.quaternion).normalize();
+
+  let hasValidTarget = false;
+  let targetDist = Infinity;
+  let targetForwardCos = -1;
+  const useHarvesterCoreTarget =
+    !lockedTarget &&
+    Boolean(
+      selectedHarvesterCoreId &&
+      activeCapitalShip &&
+      !activeCapitalShip.status.destroyed &&
+      getHarvesterCoreWorldPos(selectedHarvesterCoreId, tmpSubPos),
+    );
+  const useSubsystemTarget =
+    !lockedTarget &&
+    !useHarvesterCoreTarget &&
+    Boolean(
+      selectedSubsystem &&
+      activeCapitalShip &&
+      !activeCapitalShip.status.destroyed &&
+      !activeCapitalShip.status.subsystems[selectedSubsystem].destroyed,
     );
 
-    collisionSeverityFlash = res.severity;
-    collisionBannerTimer = res.severity === 'severe' ? 3.2 : 2.2;
-    collisionWarningBanner =
-      res.severity === 'severe'
-        ? `SEVERE ASTEROID IMPACT (${res.hitZone.toUpperCase()}) — USE NANITE REPAIR [H]`
-        : res.severity === 'medium'
-          ? `MEDIUM ASTEROID COLLISION — ${res.hitZone.toUpperCase()} DAMAGED`
-          : `GLANCING ASTEROID GRAZE — SHIELDS ABSORBED IMPACT`;
-    showToast(collisionWarningBanner, 2.8);
+  if (lockedTarget && lockedTarget.alive) {
+    hasValidTarget = true;
+    targetDist = lockedTarget.pos.distanceTo(s.root.position);
+    tmpVec.subVectors(lockedTarget.pos, s.root.position).normalize();
+    targetForwardCos = tmpVec.dot(shipForward);
+  } else if (useHarvesterCoreTarget && selectedHarvesterCoreId) {
+    getHarvesterCoreWorldPos(selectedHarvesterCoreId, tmpSubPos);
+    hasValidTarget = true;
+    targetDist = tmpSubPos.distanceTo(s.root.position);
+    tmpVec.subVectors(tmpSubPos, s.root.position).normalize();
+    targetForwardCos = tmpVec.dot(shipForward);
+  } else if (useSubsystemTarget && selectedSubsystem && activeCapitalShip) {
+    getSubsystemWorldPos(activeCapitalShip, selectedSubsystem, tmpSubPos);
+    hasValidTarget = true;
+    targetDist = tmpSubPos.distanceTo(s.root.position);
+    tmpVec.subVectors(tmpSubPos, s.root.position).normalize();
+    targetForwardCos = tmpVec.dot(shipForward);
+  }
 
-    if (res.destroyed) {
-      explosions.spawnExplosion(ship.root.position.clone(), 3.8, { isSpace: true });
-      showToast(`${getShipSpec().name.toUpperCase()} DESTROYED — HULL BREACH`, 3.2);
-      reportMissionFailure('asteroid_collision');
+  const validation = canLaunchHomingMissile({
+    hasValidTarget,
+    lockProgress,
+    distanceMeters: targetDist,
+    targetForwardCos,
+    ammoRemaining: vitals.missiles,
+    cooldownSec: missileCooldown,
+    playerHull: vitals.hull,
+  });
+  if (!validation.allowed) {
+    if (validation.reason !== 'cooldown' && validation.reason !== 'destroyed') {
+      callbacks.onEmptyOrdnance?.();
+      if (validation.toastMessage) {
+        showToast(validation.toastMessage, 1.8);
+      }
     }
+    return false;
+  }
 
-    callbacks.onAsteroidCollision?.(res.severity, res.hitZone, res.destroyed);
-  };
+  const missileBallistics = WEAPON_BALLISTICS.missile;
+  const wFactor = 0.72 + 0.28 * (vitals.weaponIntegrity / 100);
+  missileCooldown = SPACE_WEAPONS.missile.cooldownSec / wFactor;
+  vitals.missiles--;
+  shotsFired++;
+  s.addCameraShake(0.09);
+  s.getMuzzleWorldPositions(tmpLeftMuzzle, tmpRightMuzzle);
+  const launchLeft = vitals.missiles % 2 === 0;
+  const launchPos = launchLeft ? tmpLeftMuzzle : tmpRightMuzzle;
 
-  const useRepairKit = (): boolean => {
-    if (vitals.hull <= 0 || vitals.repairKits <= 0) return false;
-    if (
-      vitals.hull >= vitals.maxHull &&
-      vitals.engineIntegrity >= 100 &&
-      vitals.controlIntegrity >= 100
-    ) {
-      return false;
+  acquirePooledProjectile(
+    missileGeo,
+    missileMat,
+    launchPos,
+    tmpVec.addVectors(launchPos, shipForward),
+    tmpVec2.copy(shipForward).multiplyScalar(missileBallistics.projectileSpeed + vitals.speed * 0.45),
+    true,
+    'missile',
+    true,
+    Math.round(SPACE_WEAPONS.missile.fighterDamage * (1 + (getWeaponUpgradeLevel('missile') - 1) * 0.14)),
+    missileBallistics.maxLifeSec,
+    missileBallistics.maxRangeMeters,
+    {
+      targetEnemy: lockedTarget && lockedTarget.alive ? lockedTarget : undefined,
+      targetSubsystem: useSubsystemTarget && selectedSubsystem ? selectedSubsystem : undefined,
+      targetHarvesterCoreId:
+        useHarvesterCoreTarget && selectedHarvesterCoreId ? selectedHarvesterCoreId : undefined,
+      guidanceRemainingSec: missileBallistics.missileMaxGuidanceSec ?? 3.6,
+    },
+  );
+  showToast(
+    lockedTarget && lockedTarget.alive
+      ? `HOMING MISSILE LOCK -> ${lockedTarget.name.toUpperCase()} (${vitals.missiles} LEFT)`
+      : useHarvesterCoreTarget && selectedHarvesterCoreId
+        ? `HOMING MISSILE LOCK -> ${selectedHarvesterCoreId.replace('core_', '').toUpperCase()} ENERGY CORE (${vitals.missiles} LEFT)`
+        : `HOMING MISSILE LOCK -> ${activeCapitalShip!.status.subsystems[selectedSubsystem!].label.toUpperCase()} (${vitals.missiles} LEFT)`,
+    1.6,
+  );
+  callbacks.onMissileLaunch?.(launchLeft ? -0.28 : 0.28);
+  return true;
+};
+
+const fireActiveWeapon = (ship: ValkyrieSpacecraft) => {
+  if (vitals.hull <= 0 || missionCompleted) return;
+  if (activeWeapon === 'missile') {
+    if (fireMissile(ship)) {
+      primaryCooldown = SPACE_WEAPONS.missile.cooldownSec;
+    } else {
+      primaryCooldown = 0.28;
     }
-    vitals.repairKits--;
-    const rep = applyShipRepair(vitals, 45, 45);
-    vitals.hull = rep.hull;
-    vitals.shield = rep.shield;
-    vitals.engineIntegrity = rep.engineIntegrity;
-    vitals.controlIntegrity = rep.controlIntegrity;
-    vitals.weaponIntegrity = rep.weaponIntegrity;
-    repairKitsUsedInLevel += 1;
-    instability.pitchShock *= 0.2;
-    instability.yawShock *= 0.2;
-    instability.rollShock *= 0.2;
-    lastShipRef?.setDamageVisuals(vitals.hull / vitals.maxHull, vitals.engineIntegrity / 100);
-    showToast(`NANITE REPAIR DEPLOYED (${vitals.repairKits} KITS LEFT)`, 2.2);
-    callbacks.onShipRepaired?.('kit');
-    return true;
-  };
-
-  const fireMissile = (ship?: ValkyrieSpacecraft): boolean => {
-    const s = ship ?? lastShipRef;
-    if (!s || missionCompleted) return false;
-    shipForward.set(0, 0, -1).applyQuaternion(s.root.quaternion).normalize();
-
-    let hasValidTarget = false;
-    let targetDist = Infinity;
-    let targetForwardCos = -1;
-    const useHarvesterCoreTarget =
-      !lockedTarget &&
-      Boolean(
-        selectedHarvesterCoreId &&
-        activeCapitalShip &&
-        !activeCapitalShip.status.destroyed &&
-        getHarvesterCoreWorldPos(selectedHarvesterCoreId, tmpSubPos),
-      );
-    const useSubsystemTarget =
-      !lockedTarget &&
-      !useHarvesterCoreTarget &&
-      Boolean(
-        selectedSubsystem &&
-        activeCapitalShip &&
-        !activeCapitalShip.status.destroyed &&
-        !activeCapitalShip.status.subsystems[selectedSubsystem].destroyed,
-      );
-
-    if (lockedTarget && lockedTarget.alive) {
-      hasValidTarget = true;
-      targetDist = lockedTarget.pos.distanceTo(s.root.position);
-      tmpVec.subVectors(lockedTarget.pos, s.root.position).normalize();
-      targetForwardCos = tmpVec.dot(shipForward);
-    } else if (useHarvesterCoreTarget && selectedHarvesterCoreId) {
-      getHarvesterCoreWorldPos(selectedHarvesterCoreId, tmpSubPos);
-      hasValidTarget = true;
-      targetDist = tmpSubPos.distanceTo(s.root.position);
-      tmpVec.subVectors(tmpSubPos, s.root.position).normalize();
-      targetForwardCos = tmpVec.dot(shipForward);
-    } else if (useSubsystemTarget && selectedSubsystem && activeCapitalShip) {
-      getSubsystemWorldPos(activeCapitalShip, selectedSubsystem, tmpSubPos);
-      hasValidTarget = true;
-      targetDist = tmpSubPos.distanceTo(s.root.position);
-      tmpVec.subVectors(tmpSubPos, s.root.position).normalize();
-      targetForwardCos = tmpVec.dot(shipForward);
+    return;
+  }
+  const check = canExecuteWeaponAction({
+    hull: vitals.hull,
+    cooldownSec: 0,
+    overheated: weaponOverheated,
+  });
+  if (!check.allowed) {
+    if (check.reason === 'overheated') {
+      callbacks.onEmptyOrdnance?.();
+      showToast('WEAPONS OVERHEATED — VENT HEAT [R]', 1.3);
+      primaryCooldown = 0.35;
     }
+    return;
+  }
 
-    const validation = canLaunchHomingMissile({
-      hasValidTarget,
-      lockProgress,
-      distanceMeters: targetDist,
-      targetForwardCos,
-      ammoRemaining: vitals.missiles,
-      cooldownSec: missileCooldown,
-      playerHull: vitals.hull,
+  const spec = SPACE_WEAPONS[activeWeapon];
+  const ballistics = WEAPON_BALLISTICS[activeWeapon];
+  const mods = computeEquippedUpgradeModifiers(spaceLoadout.equippedModules);
+  const wFactor = 0.68 + 0.32 * (vitals.weaponIntegrity / 100);
+  const levelMult = (1 + (getWeaponUpgradeLevel(activeWeapon) - 1) * 0.22) * mods.weaponDamageMult;
+  primaryCooldown = spec.cooldownSec / wFactor;
+  vitals.weaponHeat = Math.min(100, vitals.weaponHeat + (spec.heatPerShot * mods.weaponHeatMult) / wFactor);
+  if (vitals.weaponHeat >= 99) {
+    weaponOverheated = true;
+    showToast('WEAPONS OVERHEATED — VENT HEAT [R]', 1.8);
+  }
+
+  ship.getMuzzleWorldPositions(tmpLeftMuzzle, tmpRightMuzzle);
+  shipForward.set(0, 0, -1).applyQuaternion(ship.root.quaternion).normalize();
+
+  // Skill-based micro-boresight convergence (auto/standard/subtle/off)
+  const effectiveAssistMode =
+    flightSettings.aimAssistMode ?? (flightSettings.gentleAimAssist ? 'auto' : 'off');
+  let candidateTargetDir: { x: number; y: number; z: number } | null = null;
+  let candidateDist = Infinity;
+
+  if (effectiveAssistMode === 'auto') {
+    // In Beginner Auto Aim: scan living enemies and prefer screen-space angular proximity to reticle
+    const autoTarget = findBestAutoAimTarget({
+      shooterPos: ship.root.position,
+      shooterForward: shipForward,
+      weapon: activeWeapon,
+      candidates: enemies.map((e) => ({
+        id: e.id,
+        pos: e.pos,
+        vel: e.vel,
+        alive: e.alive && e.empStunTimer <= 0,
+      })),
     });
-    if (!validation.allowed) {
-      if (validation.reason !== 'cooldown' && validation.reason !== 'destroyed') {
-        callbacks.onEmptyOrdnance?.();
-        if (validation.toastMessage) {
-          showToast(validation.toastMessage, 1.8);
-        }
-      }
-      return false;
+
+    if (autoTarget) {
+      candidateDist = autoTarget.distanceMeters;
+      tmpVec
+        .set(
+          autoTarget.leadPoint.x - ship.root.position.x,
+          autoTarget.leadPoint.y - ship.root.position.y,
+          autoTarget.leadPoint.z - ship.root.position.z,
+        )
+        .normalize();
+      candidateTargetDir = { x: tmpVec.x, y: tmpVec.y, z: tmpVec.z };
+    } else if (lockedTarget && lockedTarget.alive) {
+      candidateDist = lockedTarget.pos.distanceTo(ship.root.position);
+      const leadPt = computePredictiveAimPoint({
+        shooterPos: ship.root.position,
+        targetPos: lockedTarget.pos,
+        targetVel: lockedTarget.vel,
+        projectileSpeed: ballistics.projectileSpeed,
+        leadFactor: 0.92,
+      });
+      tmpVec
+        .set(
+          leadPt.x - ship.root.position.x,
+          leadPt.y - ship.root.position.y,
+          leadPt.z - ship.root.position.z,
+        )
+        .normalize();
+      candidateTargetDir = { x: tmpVec.x, y: tmpVec.y, z: tmpVec.z };
     }
-
-    const missileBallistics = WEAPON_BALLISTICS.missile;
-    const wFactor = 0.72 + 0.28 * (vitals.weaponIntegrity / 100);
-    missileCooldown = SPACE_WEAPONS.missile.cooldownSec / wFactor;
-    vitals.missiles--;
-    shotsFired++;
-    s.addCameraShake(0.09);
-    s.getMuzzleWorldPositions(tmpLeftMuzzle, tmpRightMuzzle);
-    const launchLeft = vitals.missiles % 2 === 0;
-    const launchPos = launchLeft ? tmpLeftMuzzle : tmpRightMuzzle;
-
-    acquirePooledProjectile(
-      missileGeo,
-      missileMat,
-      launchPos,
-      tmpVec.addVectors(launchPos, shipForward),
-      tmpVec2.copy(shipForward).multiplyScalar(missileBallistics.projectileSpeed + vitals.speed * 0.45),
-      true,
-      'missile',
-      true,
-      Math.round(SPACE_WEAPONS.missile.fighterDamage * (1 + (getWeaponUpgradeLevel('missile') - 1) * 0.14)),
-      missileBallistics.maxLifeSec,
-      missileBallistics.maxRangeMeters,
-      {
-        targetEnemy: lockedTarget && lockedTarget.alive ? lockedTarget : undefined,
-        targetSubsystem: useSubsystemTarget && selectedSubsystem ? selectedSubsystem : undefined,
-        targetHarvesterCoreId:
-          useHarvesterCoreTarget && selectedHarvesterCoreId ? selectedHarvesterCoreId : undefined,
-        guidanceRemainingSec: missileBallistics.missileMaxGuidanceSec ?? 3.6,
-      },
-    );
-    showToast(
-      lockedTarget && lockedTarget.alive
-        ? `HOMING MISSILE LOCK -> ${lockedTarget.name.toUpperCase()} (${vitals.missiles} LEFT)`
-        : useHarvesterCoreTarget && selectedHarvesterCoreId
-          ? `HOMING MISSILE LOCK -> ${selectedHarvesterCoreId.replace('core_', '').toUpperCase()} ENERGY CORE (${vitals.missiles} LEFT)`
-          : `HOMING MISSILE LOCK -> ${activeCapitalShip!.status.subsystems[selectedSubsystem!].label.toUpperCase()} (${vitals.missiles} LEFT)`,
-      1.6,
-    );
-    callbacks.onMissileLaunch?.(launchLeft ? -0.28 : 0.28);
-    return true;
-  };
-
-  const fireActiveWeapon = (ship: ValkyrieSpacecraft) => {
-    if (vitals.hull <= 0 || missionCompleted) return;
-    if (activeWeapon === 'missile') {
-      if (fireMissile(ship)) {
-        primaryCooldown = SPACE_WEAPONS.missile.cooldownSec;
-      } else {
-        primaryCooldown = 0.28;
-      }
-      return;
-    }
-    const check = canExecuteWeaponAction({
-      hull: vitals.hull,
-      cooldownSec: 0,
-      overheated: weaponOverheated,
-    });
-    if (!check.allowed) {
-      if (check.reason === 'overheated') {
-        callbacks.onEmptyOrdnance?.();
-        showToast('WEAPONS OVERHEATED — VENT HEAT [R]', 1.3);
-        primaryCooldown = 0.35;
-      }
-      return;
-    }
-
-    const spec = SPACE_WEAPONS[activeWeapon];
-    const ballistics = WEAPON_BALLISTICS[activeWeapon];
-    const mods = computeEquippedUpgradeModifiers(spaceLoadout.equippedModules);
-    const wFactor = 0.68 + 0.32 * (vitals.weaponIntegrity / 100);
-    const levelMult = (1 + (getWeaponUpgradeLevel(activeWeapon) - 1) * 0.22) * mods.weaponDamageMult;
-    primaryCooldown = spec.cooldownSec / wFactor;
-    vitals.weaponHeat = Math.min(100, vitals.weaponHeat + (spec.heatPerShot * mods.weaponHeatMult) / wFactor);
-    if (vitals.weaponHeat >= 99) {
-      weaponOverheated = true;
-      showToast('WEAPONS OVERHEATED — VENT HEAT [R]', 1.8);
-    }
-
-    ship.getMuzzleWorldPositions(tmpLeftMuzzle, tmpRightMuzzle);
-    shipForward.set(0, 0, -1).applyQuaternion(ship.root.quaternion).normalize();
-
-    // Skill-based micro-boresight convergence ONLY (<= 2.4° standard, <= 1.35° subtle, 0° off; never snaps 20-30°!)
-    const effectiveAssistMode =
-      flightSettings.aimAssistMode ?? (flightSettings.gentleAimAssist ? 'subtle' : 'off');
-    let candidateTargetDir: { x: number; y: number; z: number } | null = null;
-    let candidateDist = Infinity;
+  } else if (effectiveAssistMode !== 'off') {
+    // Standard / Subtle modes use locked target or selected capital subsystem
     if (lockedTarget && lockedTarget.alive) {
       candidateDist = lockedTarget.pos.distanceTo(ship.root.position);
       const leadPt = computePredictiveAimPoint({
@@ -5802,7 +5906,13 @@ export function buildSpaceCombatTheater(
         projectileSpeed: ballistics.projectileSpeed,
         leadFactor: 0.9,
       });
-      tmpVec.set(leadPt.x - ship.root.position.x, leadPt.y - ship.root.position.y, leadPt.z - ship.root.position.z).normalize();
+      tmpVec
+        .set(
+          leadPt.x - ship.root.position.x,
+          leadPt.y - ship.root.position.y,
+          leadPt.z - ship.root.position.z,
+        )
+        .normalize();
       candidateTargetDir = { x: tmpVec.x, y: tmpVec.y, z: tmpVec.z };
     } else if (
       selectedHarvesterCoreId &&
@@ -5819,384 +5929,468 @@ export function buildSpaceCombatTheater(
       tmpVec.subVectors(tmpSubPos, ship.root.position).normalize();
       candidateTargetDir = { x: tmpVec.x, y: tmpVec.y, z: tmpVec.z };
     }
+  }
+  // Note: When effectiveAssistMode === 'off' (Precision Aim), candidateTargetDir remains null,
+  // so computeAimDirectionWithAssist applies 0° assistance, guaranteeing pure manual aiming.
 
-    const assistRes = computeAimDirectionWithAssist({
-      forward: { x: shipForward.x, y: shipForward.y, z: shipForward.z },
-      targetDir: candidateTargetDir,
-      weapon: activeWeapon,
-      mode: effectiveAssistMode,
-      distanceMeters: candidateDist,
-    });
-    const aimDir = new THREE.Vector3(assistRes.dir.x, assistRes.dir.y, assistRes.dir.z).normalize();
+  const assistRes = computeAimDirectionWithAssist({
+    forward: { x: shipForward.x, y: shipForward.y, z: shipForward.z },
+    targetDir: candidateTargetDir,
+    weapon: activeWeapon,
+    mode: effectiveAssistMode,
+    distanceMeters: candidateDist,
+  });
+  const aimDir = new THREE.Vector3(assistRes.dir.x, assistRes.dir.y, assistRes.dir.z).normalize();
 
-    // Distinct tactile recoil impulse per weapon class
-    if (activeWeapon === 'rail_cannon') {
-      ship.addCameraShake(0.24);
-      explosions.spawnImpactSparks(
-        tmpLeftMuzzle.clone().lerp(tmpRightMuzzle, 0.5).addScaledVector(aimDir, 2.2),
-        0xc8f4ff,
-        1.15,
-      );
-    } else if (activeWeapon === 'heavy_plasma') {
-      ship.addCameraShake(0.09);
-    } else if (activeWeapon === 'emp') {
-      ship.addCameraShake(0.12);
-    }
+  // Distinct tactile recoil impulse per weapon class
+  if (activeWeapon === 'rail_cannon') {
+    ship.addCameraShake(0.24);
+    explosions.spawnImpactSparks(
+      tmpLeftMuzzle.clone().lerp(tmpRightMuzzle, 0.5).addScaledVector(aimDir, 2.2),
+      0xc8f4ff,
+      1.15,
+    );
+  } else if (activeWeapon === 'heavy_plasma') {
+    ship.addCameraShake(0.09);
+  } else if (activeWeapon === 'emp') {
+    ship.addCameraShake(0.12);
+  }
 
-    const geo =
-      activeWeapon === 'rail_cannon'
-        ? railBeamGeo
-        : activeWeapon === 'heavy_plasma'
-          ? plasmaOrbGeo
-          : activeWeapon === 'emp'
-            ? empRingGeo
-            : playerLaserGeo;
-    const mat =
-      activeWeapon === 'rail_cannon'
-        ? railBeamMat
-        : activeWeapon === 'heavy_plasma'
-          ? plasmaOrbMat
-          : activeWeapon === 'emp'
-            ? empRingMat
-            : playerLaserMat;
+  const geo =
+    activeWeapon === 'rail_cannon'
+      ? railBeamGeo
+      : activeWeapon === 'heavy_plasma'
+        ? plasmaOrbGeo
+        : activeWeapon === 'emp'
+          ? empRingGeo
+          : playerLaserGeo;
+  const mat =
+    activeWeapon === 'rail_cannon'
+      ? railBeamMat
+      : activeWeapon === 'heavy_plasma'
+        ? plasmaOrbMat
+        : activeWeapon === 'emp'
+          ? empRingMat
+          : playerLaserMat;
 
-    const muzzles =
-      activeWeapon === 'emp' || activeWeapon === 'rail_cannon'
-        ? [tmpLeftMuzzle.clone().lerp(tmpRightMuzzle, 0.5)]
-        : [tmpLeftMuzzle, tmpRightMuzzle];
+  const muzzles =
+    activeWeapon === 'emp' || activeWeapon === 'rail_cannon'
+      ? [tmpLeftMuzzle.clone().lerp(tmpRightMuzzle, 0.5)]
+      : [tmpLeftMuzzle, tmpRightMuzzle];
 
-    shotsFired++;
-    muzzlePanToggle = -muzzlePanToggle;
-    const muzzlePan =
-      activeWeapon === 'emp' || activeWeapon === 'rail_cannon' ? 0 : muzzlePanToggle * 0.22;
-    for (const muzzle of muzzles) {
-      acquirePooledProjectile(
-        geo,
-        mat,
-        muzzle,
-        tmpVec.addVectors(muzzle, aimDir),
-        tmpVec2.copy(aimDir).multiplyScalar(ballistics.projectileSpeed),
-        true,
-        activeWeapon,
-        false,
-        Math.round(spec.fighterDamage * levelMult),
-        ballistics.maxLifeSec,
-        ballistics.maxRangeMeters,
-      );
-    }
-    callbacks.onWeaponFire?.(activeWeapon, muzzlePan);
-    callbacks.onLaserFire?.();
-  };
+  shotsFired++;
+  muzzlePanToggle = -muzzlePanToggle;
+  const muzzlePan =
+    activeWeapon === 'emp' || activeWeapon === 'rail_cannon' ? 0 : muzzlePanToggle * 0.22;
+  for (const muzzle of muzzles) {
+    acquirePooledProjectile(
+      geo,
+      mat,
+      muzzle,
+      tmpVec.addVectors(muzzle, aimDir),
+      tmpVec2.copy(aimDir).multiplyScalar(ballistics.projectileSpeed),
+      true,
+      activeWeapon,
+      false,
+      Math.round(spec.fighterDamage * levelMult),
+      ballistics.maxLifeSec,
+      ballistics.maxRangeMeters,
+    );
+  }
+  callbacks.onWeaponFire?.(activeWeapon, muzzlePan);
+  callbacks.onLaserFire?.();
+};
 
-  const triggerCountermeasure = () => {
-    if (vitals.hull <= 0 || missionCompleted) return;
-    if (flareCooldown > 0.05) {
-      callbacks.onEmptyOrdnance?.();
-      return;
-    }
-    if (vitals.countermeasures <= 0 && vitals.weaponHeat < 20) {
-      callbacks.onEmptyOrdnance?.();
-      showToast('NO COUNTERMEASURE FLARES REMAINING — FLY THROUGH REPAIR BEACON', 1.8);
-      return;
-    }
+const triggerCountermeasure = () => {
+  if (vitals.hull <= 0 || missionCompleted) return;
+  if (flareCooldown > 0.05) {
+    callbacks.onEmptyOrdnance?.();
+    return;
+  }
+  if (vitals.countermeasures <= 0 && vitals.weaponHeat < 20) {
+    callbacks.onEmptyOrdnance?.();
+    showToast('NO COUNTERMEASURE FLARES REMAINING — FLY THROUGH REPAIR BEACON', 1.8);
+    return;
+  }
 
-    flareCooldown = 1.6;
-    let cleared = 0;
-    if (vitals.countermeasures > 0) {
-      vitals.countermeasures--;
-      flareDecoyTimer = 2.2;
-      for (let i = projectiles.length - 1; i >= 0; i--) {
-        if (!projectiles[i].fromPlayer && projectiles[i].isMissile) {
-          explosions.spawnImpactSparks(projectiles[i].pos.clone(), 0xffd27d, 1.2);
-          root.remove(projectiles[i].mesh);
-          projectiles.splice(i, 1);
-          cleared++;
-        }
-      }
-      // Eject 4 lingering incandescent thermal decoy flares drifting aft in a protective arc
-      if (lastShipRef) {
-        shipForward.set(0, 0, -1).applyQuaternion(lastShipRef.root.quaternion).normalize();
-        shipRight.set(1, 0, 0).applyQuaternion(lastShipRef.root.quaternion).normalize();
-        shipUp.set(0, 1, 0).applyQuaternion(lastShipRef.root.quaternion).normalize();
-        for (let f = 0; f < 4; f++) {
-          const side = f % 2 === 0 ? -1 : 1;
-          const vert = f < 2 ? 0.55 : -0.45;
-          const flarePos = lastShipRef.root.position
-            .clone()
-            .addScaledVector(shipForward, -4.8)
-            .addScaledVector(shipRight, side * (2.6 + (f >= 2 ? 1.1 : 0)))
-            .addScaledVector(shipUp, vert);
-          const flareVel = shipForward
-            .clone()
-            .multiplyScalar(Math.max(20, vitals.speed * 0.35) - 36)
-            .addScaledVector(shipRight, side * (28 + Math.random() * 14))
-            .addScaledVector(shipUp, vert * 18);
-          const fm = new THREE.Mesh(flareOrbGeo, flareOrbMat);
-          fm.position.copy(flarePos);
-          root.add(fm);
-          decoyFlares.push({
-            mesh: fm,
-            pos: flarePos.clone(),
-            vel: flareVel,
-            life: 2.1,
-            maxLife: 2.1,
-          });
-          explosions.spawnImpactSparks(flarePos, 0xffe49e, 1.35);
-        }
+  flareCooldown = 1.6;
+  let cleared = 0;
+  if (vitals.countermeasures > 0) {
+    vitals.countermeasures--;
+    flareDecoyTimer = 2.2;
+    for (let i = projectiles.length - 1; i >= 0; i--) {
+      if (!projectiles[i].fromPlayer && projectiles[i].isMissile) {
+        explosions.spawnImpactSparks(projectiles[i].pos.clone(), 0xffd27d, 1.2);
+        root.remove(projectiles[i].mesh);
+        projectiles.splice(i, 1);
+        cleared++;
       }
     }
-    vitals.weaponHeat = Math.max(0, vitals.weaponHeat - 65);
-    weaponOverheated = false;
-    incomingMissile = false;
-    showToast(
-      cleared > 0
-        ? `FLARES DEPLOYED — ${cleared} MISSILE(S) DECOYED (${vitals.countermeasures} LEFT)`
-        : `DECOY FLARES & HEAT VENT DEPLOYED (${vitals.countermeasures} LEFT)`,
-      2.0,
-    );
-    callbacks.onCountermeasure?.();
-  };
-
-  const spawnCapitalEscortSquadron = (cap: ActiveCapitalShipEntity) => {
-    const plan = cap.escortSquadronPlan;
-    for (const slot of plan.slots) {
-      const cfg = ENEMY_FIGHTER_ROLES[slot.fighterRole];
-      const mesh = buildAlienStarfighterMesh(slot.fighterRole);
-      const spawnWorld = new THREE.Vector3(
-        cap.pos.x + slot.localOffset.x,
-        cap.pos.y + slot.localOffset.y,
-        cap.pos.z + slot.localOffset.z,
-      );
-      mesh.position.copy(spawnWorld);
-      sectorDynamicGroup.add(mesh);
-
-      const eid = `escort_${cap.status.id}_slot_${slot.slotIndex}`;
-      enemies.push({
-        id: eid,
-        zoneId: 'capital_escort_wing',
-        zoneCenter: cap.pos.clone(),
-        name: `${cap.status.name} · ${slot.callsign}`,
-        role: slot.fighterRole,
-        shipClass: cfg.shipClass,
-        isCorvette: false,
-        isLegendary: false,
-        root: mesh,
-        pos: spawnWorld,
-        vel: new THREE.Vector3(0, 0, 15),
-        health: cfg.baseHp,
-        maxHealth: cfg.baseHp,
-        shield: cfg.baseShield,
-        maxShield: cfg.baseShield,
-        empStunTimer: 0,
-        lastHitAge: 99,
-        destroyedFlashTimer: 0,
-        alive: true,
-        orbitAngle: Math.random() * Math.PI * 2,
-        orbitRadius: 280,
-        orbitHeight: 35,
-        orbitSpeed: 0.6,
-        flankPhase: Math.random() * 6,
-        squadSlot: slot.slotIndex,
-        evasionTimer: 0,
-        aceFlareCooldown: 8.0,
-        fireCooldown: 2.2 + slot.slotIndex * 0.4,
-        missileCooldown: slot.fighterRole === 'bomber' ? 9.5 : 16.0,
-        escapeTimer: 999,
-        aiAccumDt: 0,
-        maneuverState: 'straight_approach',
-        stateTimer: 2.0,
-        strafeSign: slot.slotIndex % 2 === 0 ? 1 : -1,
-        verticalSign: 1,
-        currentBankRad: 0,
-        isCapitalEscort: true,
-        escortSlotIndex: slot.slotIndex,
-        escortRole: slot.escortRole,
-      });
-      cap.escortEnemyIds.push(eid);
+    // Eject 4 lingering incandescent thermal decoy flares drifting aft in a protective arc
+    if (lastShipRef) {
+      shipForward.set(0, 0, -1).applyQuaternion(lastShipRef.root.quaternion).normalize();
+      shipRight.set(1, 0, 0).applyQuaternion(lastShipRef.root.quaternion).normalize();
+      shipUp.set(0, 1, 0).applyQuaternion(lastShipRef.root.quaternion).normalize();
+      for (let f = 0; f < 4; f++) {
+        const side = f % 2 === 0 ? -1 : 1;
+        const vert = f < 2 ? 0.55 : -0.45;
+        const flarePos = lastShipRef.root.position
+          .clone()
+          .addScaledVector(shipForward, -4.8)
+          .addScaledVector(shipRight, side * (2.6 + (f >= 2 ? 1.1 : 0)))
+          .addScaledVector(shipUp, vert);
+        const flareVel = shipForward
+          .clone()
+          .multiplyScalar(Math.max(20, vitals.speed * 0.35) - 36)
+          .addScaledVector(shipRight, side * (28 + Math.random() * 14))
+          .addScaledVector(shipUp, vert * 18);
+        const fm = new THREE.Mesh(flareOrbGeo, flareOrbMat);
+        fm.position.copy(flarePos);
+        root.add(fm);
+        decoyFlares.push({
+          mesh: fm,
+          pos: flarePos.clone(),
+          vel: flareVel,
+          life: 2.1,
+          maxLife: 2.1,
+        });
+        explosions.spawnImpactSparks(flarePos, 0xffe49e, 1.35);
+      }
     }
-  };
+  }
+  vitals.weaponHeat = Math.max(0, vitals.weaponHeat - 65);
+  weaponOverheated = false;
+  incomingMissile = false;
+  showToast(
+    cleared > 0
+      ? `FLARES DEPLOYED — ${cleared} MISSILE(S) DECOYED (${vitals.countermeasures} LEFT)`
+      : `DECOY FLARES & HEAT VENT DEPLOYED (${vitals.countermeasures} LEFT)`,
+    2.0,
+  );
+  callbacks.onCountermeasure?.();
+};
 
-  const spawnHangarReinforcements = (cap: ActiveCapitalShipEntity) => {
-    if (enemies.filter((e) => e.alive).length >= 16) return;
-    const aliveEscorts = enemies.filter((e) => e.alive && e.isCapitalEscort).length;
-    const reinfDecision = shouldLaunchEscortReinforcement({
-      aliveEscortCount: aliveEscorts,
-      targetEscortCount: cap.escortSquadronPlan.slots.length,
-      wavesLaunched: cap.reinforcementWavesLaunched,
-      maxWaves: cap.escortSquadronPlan.maxReinforcementWaves,
-      cooldownRemainingSec: cap.reinforceCooldown,
-      hangarOperational: !cap.status.subsystems.hangar.destroyed,
-      capitalDestroyedOrCritical: Boolean(cap.status.destroyed || cap.criticalCountdown?.active),
+const spawnCapitalEscortSquadron = (cap: ActiveCapitalShipEntity) => {
+  const plan = cap.escortSquadronPlan;
+  for (const slot of plan.slots) {
+    const cfg = ENEMY_FIGHTER_ROLES[slot.fighterRole];
+    const mesh = buildAlienStarfighterMesh(slot.fighterRole);
+    const spawnWorld = new THREE.Vector3(
+      cap.pos.x + slot.localOffset.x,
+      cap.pos.y + slot.localOffset.y,
+      cap.pos.z + slot.localOffset.z,
+    );
+    mesh.position.copy(spawnWorld);
+    sectorDynamicGroup.add(mesh);
+
+    const eid = `escort_${cap.status.id}_slot_${slot.slotIndex}`;
+    enemies.push({
+      id: eid,
+      zoneId: 'capital_escort_wing',
+      zoneCenter: cap.pos.clone(),
+      name: `${cap.status.name} · ${slot.callsign}`,
+      role: slot.fighterRole,
+      shipClass: cfg.shipClass,
+      isCorvette: false,
+      isLegendary: false,
+      root: mesh,
+      pos: spawnWorld,
+      vel: new THREE.Vector3(0, 0, 15),
+      health: cfg.baseHp,
+      maxHealth: cfg.baseHp,
+      shield: cfg.baseShield,
+      maxShield: cfg.baseShield,
+      empStunTimer: 0,
+      lastHitAge: 99,
+      destroyedFlashTimer: 0,
+      alive: true,
+      orbitAngle: Math.random() * Math.PI * 2,
+      orbitRadius: 280,
+      orbitHeight: 35,
+      orbitSpeed: 0.6,
+      flankPhase: Math.random() * 6,
+      squadSlot: slot.slotIndex,
+      evasionTimer: 0,
+      aceFlareCooldown: 8.0,
+      fireCooldown: 2.2 + slot.slotIndex * 0.4,
+      missileCooldown: slot.fighterRole === 'bomber' ? 9.5 : 16.0,
+      escapeTimer: 999,
+      aiAccumDt: 0,
+      maneuverState: 'straight_approach',
+      stateTimer: 2.0,
+      strafeSign: slot.slotIndex % 2 === 0 ? 1 : -1,
+      verticalSign: 1,
+      currentBankRad: 0,
+      isCapitalEscort: true,
+      escortSlotIndex: slot.slotIndex,
+      escortRole: slot.escortRole,
     });
-    if (!reinfDecision.shouldLaunch) return;
+    cap.escortEnemyIds.push(eid);
+  }
+};
 
-    cap.reinforcementWavesLaunched++;
-    cap.reinforceCooldown = cap.escortSquadronPlan.reinforcementCooldownSec;
+const spawnHangarReinforcements = (cap: ActiveCapitalShipEntity) => {
+  if (enemies.filter((e) => e.alive).length >= 16) return;
+  const aliveEscorts = enemies.filter((e) => e.alive && e.isCapitalEscort).length;
+  const reinfDecision = shouldLaunchEscortReinforcement({
+    aliveEscortCount: aliveEscorts,
+    targetEscortCount: cap.escortSquadronPlan.slots.length,
+    wavesLaunched: cap.reinforcementWavesLaunched,
+    maxWaves: cap.escortSquadronPlan.maxReinforcementWaves,
+    cooldownRemainingSec: cap.reinforceCooldown,
+    hangarOperational: !cap.status.subsystems.hangar.destroyed,
+    capitalDestroyedOrCritical: Boolean(cap.status.destroyed || cap.criticalCountdown?.active),
+  });
+  if (!reinfDecision.shouldLaunch) return;
 
-    for (let sIdx = 0; sIdx < reinfDecision.spawnCount; sIdx++) {
-      const openSlot =
-        cap.escortSquadronPlan.slots.find(
-          (slot) => !enemies.some((e) => e.alive && e.isCapitalEscort && e.escortSlotIndex === slot.slotIndex),
-        ) ?? cap.escortSquadronPlan.slots[0];
-      const role: EnemyFighterRole = openSlot.fighterRole;
-      const cfg = ENEMY_FIGHTER_ROLES[role];
-      getSubsystemWorldPos(cap, 'hangar', tmpSubPos);
-      const mesh = buildAlienStarfighterMesh(role);
-      const spawn = tmpSubPos.clone().add(new THREE.Vector3(-45 + sIdx * 30, -15, 30));
-      mesh.position.copy(spawn);
-      sectorDynamicGroup.add(mesh);
+  cap.reinforcementWavesLaunched++;
+  cap.reinforceCooldown = cap.escortSquadronPlan.reinforcementCooldownSec;
 
-      const eid = `reinf_${Date.now()}_${sIdx}_${Math.random().toString(36).slice(2, 6)}`;
-      enemies.push({
-        id: eid,
-        zoneId: 'capital_hangar',
-        zoneCenter: cap.pos.clone(),
-        name: `${cap.status.name} · ${openSlot.callsign}`,
-        role,
-        shipClass: cfg.shipClass,
-        isCorvette: false,
-        isLegendary: false,
-        root: mesh,
-        pos: spawn,
-        vel: new THREE.Vector3(0, 0, 20),
-        health: cfg.baseHp,
-        maxHealth: cfg.baseHp,
-        shield: cfg.baseShield,
-        maxShield: cfg.baseShield,
-        empStunTimer: 0,
-        lastHitAge: 99,
-        destroyedFlashTimer: 0,
-        alive: true,
-        orbitAngle: Math.random() * Math.PI * 2,
-        orbitRadius: 340,
-        orbitHeight: 40,
-        orbitSpeed: 0.5,
-        flankPhase: Math.random() * 6,
-        squadSlot: openSlot.slotIndex,
-        evasionTimer: 0,
-        aceFlareCooldown: role === 'elite_ace' ? 5.0 : 999,
-        fireCooldown: 2.0,
-        missileCooldown: 12,
-        escapeTimer: 999,
-        aiAccumDt: 0,
-        maneuverState: 'straight_approach',
-        stateTimer: 3.4,
-        strafeSign: enemies.length % 2 === 0 ? 1 : -1,
-        verticalSign: 1,
-        currentBankRad: 0,
-        isCapitalEscort: true,
-        escortSlotIndex: openSlot.slotIndex,
-        escortRole: openSlot.escortRole,
-      });
-      cap.escortEnemyIds.push(eid);
-    }
-    showToast(
-      `${cap.status.name.toUpperCase()} LAUNCHED ESCORT REINFORCEMENTS (WAVE ${cap.reinforcementWavesLaunched}/${cap.escortSquadronPlan.maxReinforcementWaves})!`,
-      2.6,
-    );
-  };
+  for (let sIdx = 0; sIdx < reinfDecision.spawnCount; sIdx++) {
+    const openSlot =
+      cap.escortSquadronPlan.slots.find(
+        (slot) => !enemies.some((e) => e.alive && e.isCapitalEscort && e.escortSlotIndex === slot.slotIndex),
+      ) ?? cap.escortSquadronPlan.slots[0];
+    const role: EnemyFighterRole = openSlot.fighterRole;
+    const cfg = ENEMY_FIGHTER_ROLES[role];
+    getSubsystemWorldPos(cap, 'hangar', tmpSubPos);
+    const mesh = buildAlienStarfighterMesh(role);
+    const spawn = tmpSubPos.clone().add(new THREE.Vector3(-45 + sIdx * 30, -15, 30));
+    mesh.position.copy(spawn);
+    sectorDynamicGroup.add(mesh);
 
-  /**
-   * Spawns a dynamic hyperspace reinforcement wing visibly 1,100–1,450 m ahead/flank of the player
-   * (NEVER behind or directly on top of the player's ship).
-   */
-  const spawnWarpReinforcementWave = (ship: ValkyrieSpacecraft, count: number) => {
-    if (enemies.filter((e) => e.alive).length >= 18) return;
-    shipForward.set(0, 0, -1).applyQuaternion(ship.root.quaternion).normalize();
-    shipRight.set(1, 0, 0).applyQuaternion(ship.root.quaternion).normalize();
-    shipUp.set(0, 1, 0).applyQuaternion(ship.root.quaternion).normalize();
+    const eid = `reinf_${Date.now()}_${sIdx}_${Math.random().toString(36).slice(2, 6)}`;
+    enemies.push({
+      id: eid,
+      zoneId: 'capital_hangar',
+      zoneCenter: cap.pos.clone(),
+      name: `${cap.status.name} · ${openSlot.callsign}`,
+      role,
+      shipClass: cfg.shipClass,
+      isCorvette: false,
+      isLegendary: false,
+      root: mesh,
+      pos: spawn,
+      vel: new THREE.Vector3(0, 0, 20),
+      health: cfg.baseHp,
+      maxHealth: cfg.baseHp,
+      shield: cfg.baseShield,
+      maxShield: cfg.baseShield,
+      empStunTimer: 0,
+      lastHitAge: 99,
+      destroyedFlashTimer: 0,
+      alive: true,
+      orbitAngle: Math.random() * Math.PI * 2,
+      orbitRadius: 340,
+      orbitHeight: 40,
+      orbitSpeed: 0.5,
+      flankPhase: Math.random() * 6,
+      squadSlot: openSlot.slotIndex,
+      evasionTimer: 0,
+      aceFlareCooldown: role === 'elite_ace' ? 5.0 : 999,
+      fireCooldown: 2.0,
+      missileCooldown: 12,
+      escapeTimer: 999,
+      aiAccumDt: 0,
+      maneuverState: 'straight_approach',
+      stateTimer: 3.4,
+      strafeSign: enemies.length % 2 === 0 ? 1 : -1,
+      verticalSign: 1,
+      currentBankRad: 0,
+      isCapitalEscort: true,
+      escortSlotIndex: openSlot.slotIndex,
+      escortRole: openSlot.escortRole,
+    });
+    cap.escortEnemyIds.push(eid);
+  }
+  showToast(
+    `${cap.status.name.toUpperCase()} LAUNCHED ESCORT REINFORCEMENTS (WAVE ${cap.reinforcementWavesLaunched}/${cap.escortSquadronPlan.maxReinforcementWaves})!`,
+    2.6,
+  );
+};
 
-    const missionNum = activeMissionOverride?.missionNumber ?? 1;
-    const roles: EnemyFighterRole[] =
-      missionNum >= 7 ? ['interceptor', 'heavy_fighter', 'elite_ace'] : ['interceptor', 'heavy_fighter', 'bomber'];
-    const diffEnemyHpMult = Math.max(0.75, Math.min(1.25, DIFFICULTY_PROFILES[activeDifficulty].enemyHealth));
+/**
+ * Spawns a dynamic hyperspace reinforcement wing visibly 1,100–1,450 m ahead/flank of the player
+ * (NEVER behind or directly on top of the player's ship).
+ */
+const spawnWarpReinforcementWave = (ship: ValkyrieSpacecraft, count: number) => {
+  if (enemies.filter((e) => e.alive).length >= 18) return;
+  shipForward.set(0, 0, -1).applyQuaternion(ship.root.quaternion).normalize();
+  shipRight.set(1, 0, 0).applyQuaternion(ship.root.quaternion).normalize();
+  shipUp.set(0, 1, 0).applyQuaternion(ship.root.quaternion).normalize();
 
-    for (let k = 0; k < count; k++) {
-      const role = roles[k % roles.length];
-      const cfg = ENEMY_FIGHTER_ROLES[role];
-      const side = (k - (count - 1) * 0.5) * 210;
-      const ahead = 1180 + k * 95;
-      const elev = (k % 2 === 0 ? 1 : -1) * 75;
-      const spawnPos = ship.root.position
-        .clone()
-        .addScaledVector(shipForward, ahead)
-        .addScaledVector(shipRight, side)
-        .addScaledVector(shipUp, elev);
+  const missionNum = activeMissionOverride?.missionNumber ?? 1;
+  const roles: EnemyFighterRole[] =
+    missionNum >= 7 ? ['interceptor', 'heavy_fighter', 'elite_ace'] : ['interceptor', 'heavy_fighter', 'bomber'];
+  const diffEnemyHpMult = Math.max(0.75, Math.min(1.25, DIFFICULTY_PROFILES[activeDifficulty].enemyHealth));
 
-      const mesh = buildAlienStarfighterMesh(role);
-      mesh.position.copy(spawnPos);
-      mesh.lookAt(ship.root.position);
-      sectorDynamicGroup.add(mesh);
-      explosions.spawnShieldRipple(spawnPos.clone(), 28, 0x76d8ff);
-      explosions.spawnImpactSparks(spawnPos.clone(), 0xb8f0ff, 2.2);
+  for (let k = 0; k < count; k++) {
+    const role = roles[k % roles.length];
+    const cfg = ENEMY_FIGHTER_ROLES[role];
+    const side = (k - (count - 1) * 0.5) * 210;
+    const ahead = 1180 + k * 95;
+    const elev = (k % 2 === 0 ? 1 : -1) * 75;
+    const spawnPos = ship.root.position
+      .clone()
+      .addScaledVector(shipForward, ahead)
+      .addScaledVector(shipRight, side)
+      .addScaledVector(shipUp, elev);
 
-      const hp = Math.round(cfg.baseHp * diffEnemyHpMult);
-      const sh = Math.round(cfg.baseShield * (0.85 + 0.15 * diffEnemyHpMult));
-      enemies.push({
-        id: `warp_reinf_${Date.now()}_${k}`,
-        zoneId: 'warp_reinforcement',
-        zoneCenter: spawnPos.clone(),
-        name: `${cfg.displayName} (Warp Wing)`,
-        role,
-        shipClass: cfg.shipClass,
-        isCorvette: false,
-        isLegendary: false,
-        root: mesh,
-        pos: spawnPos,
-        vel: shipForward.clone().multiplyScalar(-180),
-        health: hp,
-        maxHealth: hp,
-        shield: sh,
-        maxShield: sh,
-        empStunTimer: 0,
-        lastHitAge: 99,
-        destroyedFlashTimer: 0,
-        alive: true,
-        orbitAngle: k * 1.2,
-        orbitRadius: 300,
-        orbitHeight: elev,
-        orbitSpeed: 0.45,
-        flankPhase: k * 1.4,
-        squadSlot: k,
-        evasionTimer: 0,
-        aceFlareCooldown: role === 'elite_ace' ? 4.5 : 999,
-        fireCooldown: 1.6 + k * 0.4,
-        missileCooldown: 10 + k * 2,
-        escapeTimer: 999,
-        aiAccumDt: 0,
-        maneuverState: k === 0 ? 'straight_approach' : 'lateral_strafe',
-        stateTimer: 3.6,
-        strafeSign: k % 2 === 0 ? 1 : -1,
-        verticalSign: k % 2 === 0 ? 1 : -1,
-        currentBankRad: 0,
-      });
-    }
-  };
+    const mesh = buildAlienStarfighterMesh(role);
+    mesh.position.copy(spawnPos);
+    mesh.lookAt(ship.root.position);
+    sectorDynamicGroup.add(mesh);
+    explosions.spawnShieldRipple(spawnPos.clone(), 28, 0x76d8ff);
+    explosions.spawnImpactSparks(spawnPos.clone(), 0xb8f0ff, 2.2);
 
-  const issueWingmanCommand = (cmd: WingmanCommandId) => {
-    activeWingmanCommand = cmd;
-    const ack = getWingmanCommandAck(cmd, lockedTarget?.name ?? null);
-    showToast(ack, 2.6);
-    callbacks.onWingmanComms?.(ack, cmd);
-  };
+    const hp = Math.round(cfg.baseHp * diffEnemyHpMult);
+    const sh = Math.round(cfg.baseShield * (0.85 + 0.15 * diffEnemyHpMult));
+    enemies.push({
+      id: `warp_reinf_${Date.now()}_${k}`,
+      zoneId: 'warp_reinforcement',
+      zoneCenter: spawnPos.clone(),
+      name: `${cfg.displayName} (Warp Wing)`,
+      role,
+      shipClass: cfg.shipClass,
+      isCorvette: false,
+      isLegendary: false,
+      root: mesh,
+      pos: spawnPos,
+      vel: shipForward.clone().multiplyScalar(-180),
+      health: hp,
+      maxHealth: hp,
+      shield: sh,
+      maxShield: sh,
+      empStunTimer: 0,
+      lastHitAge: 99,
+      destroyedFlashTimer: 0,
+      alive: true,
+      orbitAngle: k * 1.2,
+      orbitRadius: 300,
+      orbitHeight: elev,
+      orbitSpeed: 0.45,
+      flankPhase: k * 1.4,
+      squadSlot: k,
+      evasionTimer: 0,
+      aceFlareCooldown: role === 'elite_ace' ? 4.5 : 999,
+      fireCooldown: 1.6 + k * 0.4,
+      missileCooldown: 10 + k * 2,
+      escapeTimer: 999,
+      aiAccumDt: 0,
+      maneuverState: k === 0 ? 'straight_approach' : 'lateral_strafe',
+      stateTimer: 3.6,
+      strafeSign: k % 2 === 0 ? 1 : -1,
+      verticalSign: k % 2 === 0 ? 1 : -1,
+      currentBankRad: 0,
+    });
+  }
+};
+
+const issueWingmanCommand = (cmd: WingmanCommandId) => {
+  activeWingmanCommand = cmd;
+  const ack = getWingmanCommandAck(cmd, lockedTarget?.name ?? null);
+  showToast(ack, 2.6);
+  callbacks.onWingmanComms?.(ack, cmd);
+};
 
   const cameraObstacleBuf: Array<{ x: number; y: number; z: number; radius: number }> = [];
+  const camAxisX = new THREE.Vector3();
+  const camAxisY = new THREE.Vector3();
+  const camAxisZ = new THREE.Vector3();
+
   const getNearbyObstaclesForCamera = (
     pos: THREE.Vector3,
   ): Array<{ x: number; y: number; z: number; radius: number }> => {
-    const found = spatialAsteroidGrid.queryRadius(pos.x, pos.y, pos.z, 180, spatialQueryBuf);
-    cameraObstacleBuf.length = found.length;
+    const found = spatialAsteroidGrid.queryRadius(pos.x, pos.y, pos.z, 220, spatialQueryBuf);
+    let count = 0;
     for (let i = 0; i < found.length; i++) {
       const o = found[i];
-      if (!cameraObstacleBuf[i]) {
-        cameraObstacleBuf[i] = { x: o.x, y: o.y, z: o.z, radius: o.radius };
+      if (!cameraObstacleBuf[count]) {
+        cameraObstacleBuf[count] = { x: o.x, y: o.y, z: o.z, radius: o.radius };
       } else {
-        cameraObstacleBuf[i].x = o.x;
-        cameraObstacleBuf[i].y = o.y;
-        cameraObstacleBuf[i].z = o.z;
-        cameraObstacleBuf[i].radius = o.radius;
+        cameraObstacleBuf[count].x = o.x;
+        cameraObstacleBuf[count].y = o.y;
+        cameraObstacleBuf[count].z = o.z;
+        cameraObstacleBuf[count].radius = o.radius;
+      }
+      count++;
+    }
+
+    // Capital ship compound hull colliders for camera anti-clipping
+    if (activeCapitalShip && !activeCapitalShip.status.destroyed) {
+      const cap = activeCapitalShip;
+      const distToCap = cap.pos.distanceTo(pos);
+      if (distToCap < 1600) {
+        cap.root.updateMatrixWorld(true);
+        const m = cap.root.matrixWorld;
+        camAxisX.setFromMatrixColumn(m, 0).normalize();
+        camAxisY.setFromMatrixColumn(m, 1).normalize();
+        camAxisZ.setFromMatrixColumn(m, 2).normalize();
+        const capitalSpheres = getCapitalHullLocalSpheres({
+          shipClass: cap.status.shipClass,
+          extinctionBossId: cap.extinctionBossId,
+          harvesterRingAngleRad: cap.harvesterSpinnerGroup ? cap.harvesterSpinnerGroup.rotation.z : 0,
+        });
+        for (let sIdx = 0; sIdx < capitalSpheres.length; sIdx++) {
+          const s = capitalSpheres[sIdx];
+          const wx = cap.pos.x + camAxisX.x * s.lx + camAxisY.y * s.ly + camAxisZ.x * s.lz;
+          const wy = cap.pos.y + camAxisX.y * s.lx + camAxisY.y * s.ly + camAxisZ.y * s.lz;
+          const wz = cap.pos.z + camAxisX.z * s.lx + camAxisY.z * s.ly + camAxisZ.z * s.lz;
+          const dX = pos.x - wx;
+          const dY = pos.y - wy;
+          const dZ = pos.z - wz;
+          const distSq = dX * dX + dY * dY + dZ * dZ;
+          const testRad = s.radius + 120;
+          if (distSq < testRad * testRad) {
+            if (!cameraObstacleBuf[count]) {
+              cameraObstacleBuf[count] = { x: wx, y: wy, z: wz, radius: s.radius };
+            } else {
+              cameraObstacleBuf[count].x = wx;
+              cameraObstacleBuf[count].y = wy;
+              cameraObstacleBuf[count].z = wz;
+              cameraObstacleBuf[count].radius = s.radius;
+            }
+            count++;
+          }
+        }
       }
     }
+
+    // Friendly carrier compound hull colliders for camera anti-clipping
+    if (friendlyCarrier.visible) {
+      const distToCarrier = friendlyCarrier.position.distanceTo(pos);
+      if (distToCarrier < 850) {
+        friendlyCarrier.updateMatrixWorld(true);
+        const m = friendlyCarrier.matrixWorld;
+        camAxisX.setFromMatrixColumn(m, 0).normalize();
+        camAxisY.setFromMatrixColumn(m, 1).normalize();
+        camAxisZ.setFromMatrixColumn(m, 2).normalize();
+        for (let sIdx = 0; sIdx < FRIENDLY_CARRIER_LOCAL_SPHERES.length; sIdx++) {
+          const s = FRIENDLY_CARRIER_LOCAL_SPHERES[sIdx];
+          const wx = friendlyCarrier.position.x + camAxisX.x * s.lx + camAxisY.y * s.ly + camAxisZ.x * s.lz;
+          const wy = friendlyCarrier.position.y + camAxisX.y * s.lx + camAxisY.y * s.ly + camAxisZ.y * s.lz;
+          const wz = friendlyCarrier.position.z + camAxisX.z * s.lx + camAxisY.z * s.ly + camAxisZ.z * s.lz;
+          const dX = pos.x - wx;
+          const dY = pos.y - wy;
+          const dZ = pos.z - wz;
+          const distSq = dX * dX + dY * dY + dZ * dZ;
+          const testRad = s.radius + 120;
+          if (distSq < testRad * testRad) {
+            if (!cameraObstacleBuf[count]) {
+              cameraObstacleBuf[count] = { x: wx, y: wy, z: wz, radius: s.radius };
+            } else {
+              cameraObstacleBuf[count].x = wx;
+              cameraObstacleBuf[count].y = wy;
+              cameraObstacleBuf[count].z = wz;
+              cameraObstacleBuf[count].radius = s.radius;
+            }
+            count++;
+          }
+        }
+      }
+    }
+
+    cameraObstacleBuf.length = count;
     return cameraObstacleBuf;
   };
 
@@ -6859,9 +7053,17 @@ export function buildSpaceCombatTheater(
 
     // Rebuild spatial asteroid grid periodically (every ~0.4s) as rocks slowly drift
     if (Math.floor(elapsed * 2.5) !== Math.floor((elapsed - safeDt) * 2.5)) {
-      spatialAsteroidGrid.rebuild(
-        asteroids.map((a) => ({ id: a.id, x: a.pos.x, y: a.pos.y, z: a.pos.z, radius: a.radius })),
-      );
+      const astItems = asteroids.map((a) => ({
+        id: a.id,
+        x: a.pos.x,
+        y: a.pos.y,
+        z: a.pos.z,
+        radius: a.radius,
+      }));
+      if (scenicBeltColliders.length > 0) {
+        astItems.push(...scenicBeltColliders);
+      }
+      spatialAsteroidGrid.rebuild(astItems);
     }
 
     // Progressive Tactical AI Profile & Fair Attack Token Allocation
@@ -7518,13 +7720,13 @@ export function buildSpaceCombatTheater(
 
       shipVel.subVectors(ship.root.position, prevShipPos).divideScalar(Math.max(1e-4, safeDt));
 
-      // Build nearby solid colliders buffer (asteroids, capital ship hull proxy, allied carrier)
+      // Build nearby solid colliders buffer (asteroids with live coords, compound capital ship hulls, living enemy ships, allied carrier)
       solidColliderBuf.length = 0;
       const nearbySolidRefs = spatialAsteroidGrid.queryRadius(
         ship.root.position.x,
         ship.root.position.y,
         ship.root.position.z,
-        360,
+        420,
         spatialQueryBuf,
       );
       for (let sIdx = 0; sIdx < nearbySolidRefs.length; sIdx++) {
@@ -7533,50 +7735,87 @@ export function buildSpaceCombatTheater(
         solidColliderBuf.push({
           id: ref.id,
           kind: ast && ast.tier === 'wreckage' ? 'wreckage' : 'asteroid',
-          x: ref.x,
-          y: ref.y,
-          z: ref.z,
+          x: ast ? ast.pos.x : ref.x,
+          y: ast ? ast.pos.y : ref.y,
+          z: ast ? ast.pos.z : ref.z,
           radius: ref.radius,
-          mass: ast ? ast.mass : 80,
+          mass: ast ? ast.mass : 80 + Math.max(0, ref.radius - 10) * 0.5,
           velX: ast ? ast.vel.x : 0,
           velY: ast ? ast.vel.y : 0,
           velZ: ast ? ast.vel.z : 0,
         });
       }
 
+      // Compound collision for active capital ship (multi-sphere hull representation)
       if (activeCapitalShip && !activeCapitalShip.status.destroyed) {
         const cap = activeCapitalShip;
-        const capRadius =
-          cap.status.shipClass === 'sovereign_flagship'
-            ? 280
-            : cap.status.shipClass === 'heavy_dreadnought'
-              ? 220
-              : cap.status.shipClass === 'frigate'
-                ? 135
-                : 180;
-        solidColliderBuf.push({
-          id: cap.status.id,
+        cap.root.updateMatrixWorld(true);
+        const m = cap.root.matrixWorld;
+        const axisX = new THREE.Vector3().setFromMatrixColumn(m, 0).normalize();
+        const axisY = new THREE.Vector3().setFromMatrixColumn(m, 1).normalize();
+        const axisZ = new THREE.Vector3().setFromMatrixColumn(m, 2).normalize();
+        const capitalSpheres = getCapitalHullLocalSpheres({
+          shipClass: cap.status.shipClass,
+          extinctionBossId: cap.extinctionBossId,
+          harvesterRingAngleRad: cap.harvesterSpinnerGroup ? cap.harvesterSpinnerGroup.rotation.z : 0,
+        });
+        appendOrientedHullSpheres(solidColliderBuf, {
+          idPrefix: cap.status.id,
           kind: 'capital_ship',
-          x: cap.pos.x,
-          y: cap.pos.y,
-          z: cap.pos.z,
-          radius: capRadius,
+          origin: { x: cap.pos.x, y: cap.pos.y, z: cap.pos.z },
+          axisX: { x: axisX.x, y: axisX.y, z: axisX.z },
+          axisY: { x: axisY.x, y: axisY.y, z: axisY.z },
+          axisZ: { x: axisZ.x, y: axisZ.y, z: axisZ.z },
+          vel: { x: cap.helm.velX, y: cap.helm.velY, z: cap.helm.velZ },
           mass: 12000,
-          velX: cap.helm.velX,
-          velY: cap.helm.velY,
-          velZ: cap.helm.velZ,
+          spheres: capitalSpheres,
         });
       }
 
+      // Compound collision for friendly carrier CSV Aegis
       if (friendlyCarrier.visible) {
-        solidColliderBuf.push({
-          id: 'friendly_carrier',
+        friendlyCarrier.updateMatrixWorld(true);
+        const m = friendlyCarrier.matrixWorld;
+        const axisX = new THREE.Vector3().setFromMatrixColumn(m, 0).normalize();
+        const axisY = new THREE.Vector3().setFromMatrixColumn(m, 1).normalize();
+        const axisZ = new THREE.Vector3().setFromMatrixColumn(m, 2).normalize();
+        appendOrientedHullSpheres(solidColliderBuf, {
+          idPrefix: 'friendly_carrier',
           kind: 'friendly_carrier',
-          x: friendlyCarrier.position.x,
-          y: friendlyCarrier.position.y,
-          z: friendlyCarrier.position.z,
-          radius: 175,
+          origin: {
+            x: friendlyCarrier.position.x,
+            y: friendlyCarrier.position.y,
+            z: friendlyCarrier.position.z,
+          },
+          axisX: { x: axisX.x, y: axisX.y, z: axisX.z },
+          axisY: { x: axisY.x, y: axisY.y, z: axisY.z },
+          axisZ: { x: axisZ.x, y: axisZ.y, z: axisZ.z },
+          vel: { x: 0, y: 0, z: 0 },
           mass: 9000,
+          spheres: FRIENDLY_CARRIER_LOCAL_SPHERES,
+        });
+      }
+
+      // Register all living enemy starfighters as physical solid obstacles
+      for (let eIdx = 0; eIdx < enemies.length; eIdx++) {
+        const e = enemies[eIdx];
+        if (!e.alive) continue;
+        const spec = getEnemyShipCollisionSpec({
+          shipClass: e.shipClass,
+          role: e.role,
+          isExecutionerBoss: e.isExecutionerBoss,
+        });
+        solidColliderBuf.push({
+          id: e.id,
+          kind: 'enemy_ship',
+          x: e.pos.x,
+          y: e.pos.y,
+          z: e.pos.z,
+          radius: spec.radius,
+          mass: spec.mass,
+          velX: e.vel.x,
+          velY: e.vel.y,
+          velZ: e.vel.z,
         });
       }
 
@@ -7588,9 +7827,9 @@ export function buildSpaceCombatTheater(
         solidColliderBuf,
       );
 
-      // Swept solid obstacle collision test & physical deflection
+      // Swept solid obstacle collision test & multi-pass physical deflection
       solidCollisionCooldown = Math.max(0, solidCollisionCooldown - safeDt);
-      const sweptHit = resolveSweptSolidCollision(
+      const sweptHit = resolveMultiPassSolidCollision(
         { x: prevShipPos.x, y: prevShipPos.y, z: prevShipPos.z },
         { x: ship.root.position.x, y: ship.root.position.y, z: ship.root.position.z },
         { x: shipVel.x, y: shipVel.y, z: shipVel.z },
@@ -7599,57 +7838,125 @@ export function buildSpaceCombatTheater(
         3.2,
       );
 
-      if (sweptHit && solidCollisionCooldown <= 0) {
-        solidCollisionCooldown = SOLID_COLLISION_COOLDOWN_SEC;
+      if (sweptHit) {
+        // ALWAYS resolve physical position and velocity immediately, preventing tunneling even during damage cooldown
         ship.root.position.set(sweptHit.resolvedPos.x, sweptHit.resolvedPos.y, sweptHit.resolvedPos.z);
         shipVel.set(sweptHit.deflectedVel.x, sweptHit.deflectedVel.y, sweptHit.deflectedVel.z);
         vitals.speed = Math.max(16, shipVel.length());
         input.supercruise = false;
         autopilotActive = false;
 
-        const solidDmg = computeSolidImpactDamage({
-          shipClass: spaceLoadout.selectedShipId,
-          obstacleKind: sweptHit.collider.kind,
-          relativeSpeed: sweptHit.relativeSpeed,
-          closingSpeed: sweptHit.closingSpeed,
-          headOnFactor: sweptHit.headOnFactor,
-          obstacleMass: sweptHit.collider.mass,
-          currentShield: vitals.shield,
-          currentHull: vitals.hull,
-          maxHull: vitals.maxHull,
-          difficultyScale: DIFFICULTY_PROFILES[activeDifficulty].incomingDamage,
-        });
+        // Apply ram damage to collided enemy ship
+        if (sweptHit.collider.kind === 'enemy_ship') {
+          const enemy = enemies.find((e) => e.id === sweptHit.collider.id && e.alive);
+          if (enemy) {
+            const ramDmg = computeShipRamDamageToEnemy({
+              shipClass: spaceLoadout.selectedShipId,
+              closingSpeed: sweptHit.closingSpeed,
+              relativeSpeed: sweptHit.relativeSpeed,
+              headOnFactor: sweptHit.headOnFactor,
+            });
+            let remaining = ramDmg;
+            if (enemy.shield > 0) {
+              const sDmg = Math.min(enemy.shield, remaining);
+              enemy.shield -= sDmg;
+              remaining -= sDmg;
+              explosions.spawnShieldRipple(enemy.pos.clone(), enemy.shipClass === 'medium' ? 22 : 14, 0x5cc8ff);
+            }
+            if (remaining > 0) {
+              enemy.health = Math.max(0, enemy.health - remaining);
+            }
+            enemy.lastHitAge = 0;
+            hitMarkerTimer = 0.25;
+            hitMarkerKill = enemy.health <= 0;
+            callbacks.onHitConfirm?.(enemy.health <= 0);
 
-        vitals.shield = Math.max(0, vitals.shield - solidDmg.shieldDamage);
-        vitals.hull = Math.max(0, vitals.hull - solidDmg.hullDamage);
-        timeSinceDamaged = 0;
+            if (enemy.health <= 0) {
+              enemy.alive = false;
+              enemy.destroyedFlashTimer = 1.1;
+              sectorDynamicGroup.remove(enemy.root);
+              kills++;
+              missionKills++;
+              recordCombatKill(combatScoreState, {
+                shipClass: enemy.shipClass,
+                isEliteOrAce: enemy.role === 'elite_ace',
+                isLegendary: enemy.isLegendary,
+                distanceMeters: enemy.pos.distanceTo(ship.root.position),
+              });
+              triggerClassDestruction(
+                enemy.pos,
+                enemy.shipClass,
+                enemy.role,
+                enemy.isLegendary,
+                enemy.vel,
+                1.0,
+              );
+              callbacks.onEnemyDestroyed?.(enemy.name, enemy.pos.clone());
+              if (lockedTarget === enemy) {
+                lockedTarget = null;
+                lockProgress = 0;
+              }
+              checkSpaceMissionCompletion();
+            }
+          }
+        }
 
-        knockbackDir.set(sweptHit.normal.x, sweptHit.normal.y, sweptHit.normal.z).normalize();
-        instability = {
-          pitchShock: (Math.random() > 0.5 ? 1 : -1) * (solidDmg.severity === 'heavy' ? 0.35 : 0.16),
-          yawShock: (Math.random() > 0.5 ? 1 : -1) * (solidDmg.severity === 'heavy' ? 0.35 : 0.16),
-          rollShock: (Math.random() > 0.5 ? 1 : -1) * (solidDmg.severity === 'heavy' ? 0.45 : 0.2),
-          knockbackSpeed: solidDmg.severity === 'heavy' ? 44 : 22,
-          alarmTimer: solidDmg.severity === 'heavy' ? 3.0 : 1.5,
-        };
+        // Damage & impact effects are gated by cooldown to prevent multi-frame damage stacking
+        if (solidCollisionCooldown <= 0) {
+          solidCollisionCooldown = SOLID_COLLISION_COOLDOWN_SEC;
 
-        callbacks.onAsteroidCollision?.(
-          solidDmg.severity === 'heavy' ? 'severe' : solidDmg.severity === 'moderate' ? 'medium' : 'small',
-          'hull',
-          vitals.hull <= 0,
-        );
-        explosions.spawnImpactSparks(
-          new THREE.Vector3(sweptHit.contactPoint.x, sweptHit.contactPoint.y, sweptHit.contactPoint.z),
-          0xff8833,
-          solidDmg.severity === 'heavy' ? 2.4 : 1.2,
-        );
-        ship.addCameraShake(solidDmg.cameraImpulse);
-        ship.setDamageVisuals(vitals.hull / vitals.maxHull, vitals.engineIntegrity / 100);
+          const solidDmg = computeSolidImpactDamage({
+            shipClass: spaceLoadout.selectedShipId,
+            obstacleKind: sweptHit.collider.kind,
+            relativeSpeed: sweptHit.relativeSpeed,
+            closingSpeed: sweptHit.closingSpeed,
+            headOnFactor: sweptHit.headOnFactor,
+            obstacleMass: sweptHit.collider.mass,
+            currentShield: vitals.shield,
+            currentHull: vitals.hull,
+            maxHull: vitals.maxHull,
+            difficultyScale: DIFFICULTY_PROFILES[activeDifficulty].incomingDamage,
+          });
 
-        if (vitals.hull <= 0) {
-          explosions.spawnExplosion(ship.root.position.clone(), 3.5, { isSpace: true });
-          showToast(`${shipSpec.name.toUpperCase()} CATASTROPHIC IMPACT WITH SOLID OBSTACLE`, 3.4);
-          reportMissionFailure('asteroid_collision');
+          vitals.shield = Math.max(0, vitals.shield - solidDmg.shieldDamage);
+          vitals.hull = Math.max(0, vitals.hull - solidDmg.hullDamage);
+          timeSinceDamaged = 0;
+
+          knockbackDir.set(sweptHit.normal.x, sweptHit.normal.y, sweptHit.normal.z).normalize();
+          instability = {
+            pitchShock: (Math.random() > 0.5 ? 1 : -1) * (solidDmg.severity === 'heavy' ? 0.35 : 0.16),
+            yawShock: (Math.random() > 0.5 ? 1 : -1) * (solidDmg.severity === 'heavy' ? 0.35 : 0.16),
+            rollShock: (Math.random() > 0.5 ? 1 : -1) * (solidDmg.severity === 'heavy' ? 0.45 : 0.2),
+            knockbackSpeed: solidDmg.severity === 'heavy' ? 44 : 22,
+            alarmTimer: solidDmg.severity === 'heavy' ? 3.0 : 1.5,
+          };
+
+          const collisionToastText =
+            sweptHit.collider.kind === 'enemy_ship'
+              ? `COLLISION IMPACT WITH ENEMY SPACECRAFT`
+              : sweptHit.collider.kind === 'capital_ship'
+                ? `HEAVY HULL IMPACT WITH CAPITAL WARSHIP`
+                : `${shipSpec.name.toUpperCase()} IMPACT WITH SOLID OBSTACLE`;
+          showToast(collisionToastText, 1.8);
+
+          callbacks.onAsteroidCollision?.(
+            solidDmg.severity === 'heavy' ? 'severe' : solidDmg.severity === 'moderate' ? 'medium' : 'small',
+            'hull',
+            vitals.hull <= 0,
+          );
+          explosions.spawnImpactSparks(
+            new THREE.Vector3(sweptHit.contactPoint.x, sweptHit.contactPoint.y, sweptHit.contactPoint.z),
+            sweptHit.collider.kind === 'enemy_ship' ? 0x44ddff : 0xff8833,
+            solidDmg.severity === 'heavy' ? 2.4 : 1.2,
+          );
+          ship.addCameraShake(solidDmg.cameraImpulse);
+          ship.setDamageVisuals(vitals.hull / vitals.maxHull, vitals.engineIntegrity / 100);
+
+          if (vitals.hull <= 0) {
+            explosions.spawnExplosion(ship.root.position.clone(), 3.5, { isSpace: true });
+            showToast(`${shipSpec.name.toUpperCase()} CATASTROPHIC IMPACT WITH SOLID OBSTACLE`, 3.4);
+            reportMissionFailure('asteroid_collision');
+          }
         }
       }
 
@@ -7693,6 +8000,7 @@ export function buildSpaceCombatTheater(
       ship.setThrustLevel(thrustNorm, isBoostingNow, isSupercruiseNow);
       ship.setDamageVisuals(vitals.hull / vitals.maxHull, vitals.engineIntegrity / 100);
       ship.updateVisuals(safeDt, elapsed, pitchRate * 16, rollInput + joyBank);
+
       const camObstacles = getNearbyObstaclesForCamera(ship.root.position);
       ship.updateCamera(camera, safeDt, isBoostingNow, isSupercruiseNow, camObstacles, false);
 
@@ -7899,40 +8207,133 @@ export function buildSpaceCombatTheater(
         id: string,
         worldPos: THREE.Vector3,
         kind: SpaceRadarBlip['kind'],
+        subKind?: SpaceRadarBlip['subKind'],
+        label?: string,
+        hullPct?: number,
+        shieldPct?: number,
         isLocked = false,
+        headingRad?: number,
       ) => {
         tmpVec.subVectors(worldPos, ship.root.position);
+        const dist = tmpVec.length();
         const rx = tmpVec.dot(shipRight) / radarRange;
         const rz = -tmpVec.dot(shipForward) / radarRange;
+        const ry = tmpVec.dot(shipUp) / radarRange;
+        const elev = tmpVec.dot(shipUp);
         const len = Math.hypot(rx, rz);
-        const clamp = len > 0.94 ? 0.94 / len : 1;
+        const clamp = len > 0.94 ? 0.94 / Math.max(1e-4, len) : 1;
+        const bearingRad = Math.atan2(tmpVec.dot(shipRight), tmpVec.dot(shipForward));
+        const bearingDeg = Math.round(bearingRad * (180 / Math.PI));
+
         blips.push({
           id,
-          x: Number((rx * clamp).toFixed(2)),
-          z: Number((rz * clamp).toFixed(2)),
+          x: Number((rx * clamp).toFixed(3)),
+          z: Number((rz * clamp).toFixed(3)),
+          yNorm: Number(Math.max(-1, Math.min(1, ry)).toFixed(2)),
+          elevationMeters: Math.round(elev),
+          distanceMeters: Math.round(dist),
+          bearingDeg,
           kind,
+          subKind,
+          label,
+          hullPct: hullPct !== undefined ? Math.round(hullPct) : undefined,
+          shieldPct: shieldPct !== undefined ? Math.round(shieldPct) : undefined,
           isLocked,
+          worldX: Math.round(worldPos.x),
+          worldY: Math.round(worldPos.y),
+          worldZ: Math.round(worldPos.z),
+          headingRad,
         });
       };
 
       for (const e of enemies) {
-        if (e.alive) pushBlip(e.id, e.pos, 'fighter', lockedTarget?.id === e.id);
+        if (!e.alive) continue;
+        const isLocked = lockedTarget?.id === e.id;
+        const isBoss =
+          Boolean(e.isLegendary) ||
+          Boolean(e.isExecutionerBoss) ||
+          e.role === 'elite_ace' ||
+          Boolean(activeLevelOverride?.isBossLevel && e.id.toLowerCase().includes('boss')) ||
+          e.name.toLowerCase().includes('revenant') ||
+          e.name.toLowerCase().includes('harvester') ||
+          e.name.toLowerCase().includes('sovereign') ||
+          e.name.toLowerCase().includes('executioner') ||
+          e.name.toLowerCase().includes('warden') ||
+          e.name.toLowerCase().includes('siege');
+        const subKind: SpaceRadarBlip['subKind'] = isBoss
+          ? 'boss'
+          : e.role === 'heavy_fighter'
+            ? 'bomber'
+            : e.role === 'elite_ace'
+              ? 'ace'
+              : e.role === 'interceptor'
+                ? 'interceptor'
+                : 'fighter';
+        const hPct = (e.health / Math.max(1, e.maxHealth)) * 100;
+        const sPct = (e.shield / Math.max(1, e.maxShield)) * 100;
+        pushBlip(
+          e.id,
+          e.pos,
+          'fighter',
+          subKind,
+          e.name,
+          hPct,
+          sPct,
+          isLocked,
+        );
       }
       if (activeCapitalShip && !activeCapitalShip.status.destroyed) {
+        const cap = activeCapitalShip.status;
+        const hPct = (cap.hull / Math.max(1, cap.maxHull)) * 100;
+        const sPct = (cap.shield / Math.max(1, cap.maxShield)) * 100;
         pushBlip(
-          activeCapitalShip.status.id,
+          cap.id,
           activeCapitalShip.root.position,
           'capital',
+          'boss',
+          cap.name,
+          hPct,
+          sPct,
           Boolean(selectedSubsystem),
         );
       }
       if (friendlyCarrier.visible) {
-        pushBlip('csv_aegis', friendlyCarrier.position, 'friendly');
+        pushBlip(
+          'csv_aegis',
+          friendlyCarrier.position,
+          'friendly',
+          'carrier',
+          'CSV AEGIS (CARRIER)',
+          100,
+          100,
+        );
       }
-      pushBlip('repair_beacon', repairBeaconPos, 'beacon');
-      for (let i = 0; i < Math.min(8, asteroids.length); i++) {
-        if (asteroids[i].tier === 'large') {
-          pushBlip(asteroids[i].id, asteroids[i].pos, 'asteroid');
+      for (let i = 0; i < wingmen.length; i++) {
+        const w = wingmen[i];
+        if (w.active && w.status !== 'disabled') {
+          const wHPct = (w.hull / Math.max(1, w.maxHull)) * 100;
+          const wSPct = (w.shield / Math.max(1, w.maxShield)) * 100;
+          pushBlip(
+            w.id,
+            w.pos,
+            'friendly',
+            'wingman',
+            `${w.callsign} [${activeWingmanCommand.toUpperCase()}]`,
+            wHPct,
+            wSPct,
+          );
+        }
+      }
+      pushBlip('repair_beacon', repairBeaconPos, 'beacon', 'beacon', 'REPAIR BEACON');
+      for (let i = 0; i < Math.min(14, asteroids.length); i++) {
+        if (asteroids[i].tier === 'large' || asteroids[i].tier === 'medium') {
+          pushBlip(
+            asteroids[i].id,
+            asteroids[i].pos,
+            'asteroid',
+            'hazard',
+            `ASTEROID ${asteroids[i].tier.toUpperCase()}`,
+          );
         }
       }
       latestRadarBlips = blips;
@@ -8045,6 +8446,18 @@ export function buildSpaceCombatTheater(
 
         // Advance deliberate capital ship helm movement along 3D tactical patrol route
         if (!cap.status.destroyed || (cap.criticalCountdown && cap.criticalCountdown.active)) {
+          if (activeExtLevel?.bossId && cap.pos.distanceTo(ship.root.position) > 1950) {
+            cap.helm.anchorX = THREE.MathUtils.lerp(
+              cap.helm.anchorX,
+              ship.root.position.x,
+              safeDt * 0.28,
+            );
+            cap.helm.anchorZ = THREE.MathUtils.lerp(
+              cap.helm.anchorZ,
+              ship.root.position.z,
+              safeDt * 0.28,
+            );
+          }
           const engineMult = cap.status.subsystems.engines.destroyed ? 0.35 : 1.0;
           const underFire = cap.lastHitAge < 3.5;
           const stepRes = stepCapitalShipMovement(
@@ -8171,6 +8584,14 @@ export function buildSpaceCombatTheater(
           const capInFront = tmpProj.z > -1 && tmpProj.z < 1;
           const capScreenX = (tmpProj.x + 1) * 0.5;
           const capScreenY = (1 - tmpProj.y) * 0.5;
+          if (activeExtLevel?.bossId) {
+            bossLastInCameraView =
+              capInFront &&
+              capScreenX >= -0.05 &&
+              capScreenX <= 1.05 &&
+              capScreenY >= -0.05 &&
+              capScreenY <= 1.05;
+          }
           const activeSubs = Object.values(cap.status.subsystems).filter((s) => !s.destroyed).length;
           const capRadius =
             cap.status.shipClass === 'sovereign_flagship'
@@ -8223,6 +8644,45 @@ export function buildSpaceCombatTheater(
             activeSubsystems: activeSubs,
             totalSubsystems: CAPITAL_SUBSYSTEM_KEYS.length,
           });
+
+          if (
+            activeBossSm?.bossId === 'void_harvester' &&
+            !cap.status.destroyed &&
+            cap.harvesterCoreMeshes
+          ) {
+            for (const cm of cap.harvesterCoreMeshes) {
+              const coreState = activeBossSm.harvesterCores.find((c) => c.id === cm.id);
+              if (!coreState || coreState.destroyed) continue;
+              cm.coreMesh.getWorldPosition(tmpSubPos);
+              tmpProj.copy(tmpSubPos).project(camera);
+              const coreInFront = tmpProj.z > -1 && tmpProj.z < 1;
+              const coreScreenX = (tmpProj.x + 1) * 0.5;
+              const coreScreenY = (1 - tmpProj.y) * 0.5;
+              const coreDist = tmpSubPos.distanceTo(ship.root.position);
+              const coreHullPct = (coreState.hp / Math.max(1, coreState.maxHp)) * 100;
+              const isCoreTargeted = selectedHarvesterCoreId === cm.id;
+              targetCandidates.push({
+                id: `harvester_${cm.id}`,
+                name: coreState.label.toUpperCase(),
+                shipClass: 'medium',
+                threatLevel: 'elite',
+                anchorX: coreScreenX,
+                anchorY: coreScreenY,
+                inFront: coreInFront,
+                distanceMeters: coreDist,
+                worldRadiusMeters: 44,
+                shieldPct: 0,
+                hullPct: coreHullPct,
+                hasShields: false,
+                isTargeted: isCoreTargeted,
+                isAttacking: true,
+                wasRecentlyHit: true,
+                justDestroyed: false,
+                isOccluded: false,
+                lockProgress: isCoreTargeted ? lockProgress : 0,
+              });
+            }
+          }
         }
       }
 
@@ -8296,6 +8756,30 @@ export function buildSpaceCombatTheater(
             }
             p.mesh.lookAt(p.pos.clone().add(p.vel));
           }
+        } else if (
+          p.fromPlayer &&
+          guidanceActive &&
+          p.targetHarvesterCoreId &&
+          activeCapitalShip &&
+          !activeCapitalShip.status.destroyed &&
+          getHarvesterCoreWorldPos(p.targetHarvesterCoreId, tmpSubPos)
+        ) {
+          const guided = stepMissileGuidance({
+            missilePos: p.pos,
+            missileVel: p.vel,
+            targetPos: tmpSubPos,
+            targetVel: { x: 0, y: 0, z: 0 },
+            speed: p.vel.length(),
+            dt: safeDt,
+            maxTurnRadPerSec: 2.35,
+            seekerConeCos: 0.14,
+            leadFactor: 0,
+          });
+          p.vel.set(guided.vel.x, guided.vel.y, guided.vel.z);
+          if (guided.lostSeeker) {
+            p.targetHarvesterCoreId = undefined;
+          }
+          p.mesh.lookAt(p.pos.clone().add(p.vel));
         } else if (
           p.fromPlayer &&
           guidanceActive &&
@@ -8488,9 +8972,17 @@ export function buildSpaceCombatTheater(
             if (coreHit.coreDestroyedNow) {
               cm.group.visible = false;
               recordSubsystemBreakScore(combatScoreState);
-              const left = activeBossSm.harvesterCores.filter((c) => !c.destroyed).length;
+              const leftCores = activeBossSm.harvesterCores.filter((c) => !c.destroyed);
+              if (selectedHarvesterCoreId === cm.id) {
+                selectedHarvesterCoreId = leftCores[0]?.id ?? null;
+                if (!selectedHarvesterCoreId && !selectedSubsystem) {
+                  selectedSubsystem = 'weapons';
+                }
+              }
               showToast(
-                `${coreState.label.toUpperCase()} DESTROYED! (${left}/3 CORES REMAINING)`,
+                leftCores.length > 0
+                  ? `${coreState.label.toUpperCase()} DESTROYED! (${leftCores.length}/3 CORES REMAINING)`
+                  : 'ALL 3 CORES SHATTERED — CENTRAL NEXUS SHIELD COLLAPSED!',
                 3.2,
               );
             }
@@ -8540,134 +9032,134 @@ export function buildSpaceCombatTheater(
               );
               callbacks.onHitConfirm?.(false);
             } else {
-            const isWeakPoint = hitSub !== null || hitBridge;
-            const weakMult = isWeakPoint ? WEAPON_BALLISTICS[p.weaponKind].weakPointMultiplier : 1.0;
-            const bossResMult = activeBossSm?.damageResistanceMult ?? 1.0;
-            recordCombatHit(combatScoreState, {
-              distanceMeters: p.traveledMeters,
-              isWeakPoint,
-            });
-            hitMarkerTimer = 0.24;
-            hitMarkerKill = false;
-            const hadShield = cap.status.shield > 0;
-            const targetKey = hitSub ?? selectedSubsystem;
-            const res = applyCapitalSubsystemDamage(
-              cap.status,
-              targetKey,
-              p.weaponKind,
-              getWeaponUpgradeLevel(p.weaponKind),
-              shipSpec.capitalDamageMultiplier * mods.capitalDamageMult * falloff * weakMult * bossResMult,
-            );
-            cap.status = res.ship;
-            cap.lastHitAge = 0;
-
-            // Destructible Armor Plating (3 layers shatter progressively as hull drops)
-            const hullFracNow = cap.status.hull / Math.max(1, cap.status.maxHull);
-            const nextPlates = hullFracNow > 0.72 ? 3 : hullFracNow > 0.44 ? 2 : hullFracNow > 0.18 ? 1 : 0;
-            if (nextPlates < cap.status.armorPlatesRemaining) {
-              cap.status.armorPlatesRemaining = nextPlates;
-              explosions.spawnExplosion(p.pos.clone(), 3.2, { isSpace: true, colorHex: 0xff8c38 });
-              showToast(`${cap.status.name.toUpperCase()} — ARMOR SECTION SHATTERED (${nextPlates}/3 LEFT)!`, 2.8);
-            }
-
-            // Destructible Command Bridge damage (when hit directly or shields down)
-            if ((hitBridge || (!hadShield && p.weaponKind === 'rail_cannon')) && !cap.status.bridgeDestroyed) {
-              const bridgeDmg = Math.round(p.damage * falloff * weakMult * bossResMult * (hitBridge ? 1.4 : 0.45));
-              cap.status.bridgeHealth = Math.max(0, cap.status.bridgeHealth - bridgeDmg);
-              if (cap.status.bridgeHealth <= 0) {
-                cap.status.bridgeDestroyed = true;
-                cap.bridgeMesh.visible = false;
-                cap.bridgeMesh.getWorldPosition(tmpSubPos);
-                explosions.spawnExplosion(tmpSubPos.clone(), 4.6, { isSpace: true, colorHex: 0xff5a22 });
-                recordSubsystemBreakScore(combatScoreState);
-                showToast(`${cap.status.name.toUpperCase()} — COMMAND BRIDGE DESTROYED! FIREPOWER CRIPPLED!`, 3.6);
-              }
-            }
-
-            if (hadShield) {
-              explosions.spawnShieldRipple(
-                p.pos.clone(),
-                24,
-                p.weaponKind === 'emp' ? 0x9b7bff : p.weaponKind === 'rail_cannon' ? 0xd0f4ff : 0x5cc8ff,
+              const isWeakPoint = hitSub !== null || hitBridge;
+              const weakMult = isWeakPoint ? WEAPON_BALLISTICS[p.weaponKind].weakPointMultiplier : 1.0;
+              const bossResMult = activeBossSm?.damageResistanceMult ?? 1.0;
+              recordCombatHit(combatScoreState, {
+                distanceMeters: p.traveledMeters,
+                isWeakPoint,
+              });
+              hitMarkerTimer = 0.24;
+              hitMarkerKill = false;
+              const hadShield = cap.status.shield > 0;
+              const targetKey = hitSub ?? selectedSubsystem;
+              const res = applyCapitalSubsystemDamage(
+                cap.status,
+                targetKey,
+                p.weaponKind,
+                getWeaponUpgradeLevel(p.weaponKind),
+                shipSpec.capitalDamageMultiplier * mods.capitalDamageMult * falloff * weakMult * bossResMult,
               );
-            }
-            explosions.spawnWeaponImpactDebris(p.pos.clone(), p.weaponKind, {
-              isShield: hadShield,
-              targetClass: 'capital',
-              impactDir: p.vel,
-            });
-            callbacks.onWeaponImpact?.({
-              weapon: p.weaponKind,
-              worldPos: p.pos.clone(),
-              isShield: hadShield,
-              targetClass: 'capital',
-              killed: Boolean(res.subsystemDestroyedNow || cap.status.destroyed),
-            });
+              cap.status = res.ship;
+              cap.lastHitAge = 0;
 
-            if (p.weaponKind === 'emp') {
-              for (let k = 0; k < enemies.length; k++) {
-                const escort = enemies[k];
-                if (!escort.alive) continue;
-                if (escort.pos.distanceTo(p.pos) <= 48) {
-                  escort.shield = Math.max(0, escort.shield - Math.round(p.damage * 2.2));
-                  escort.empStunTimer = Math.max(escort.empStunTimer, SPACE_WEAPONS.emp.empDisableSec * 0.7);
-                  escort.lastHitAge = 0;
-                  explosions.spawnShieldRipple(escort.pos.clone(), 10, 0x9b7bff);
+              // Destructible Armor Plating (3 layers shatter progressively as hull drops)
+              const hullFracNow = cap.status.hull / Math.max(1, cap.status.maxHull);
+              const nextPlates = hullFracNow > 0.72 ? 3 : hullFracNow > 0.44 ? 2 : hullFracNow > 0.18 ? 1 : 0;
+              if (nextPlates < cap.status.armorPlatesRemaining) {
+                cap.status.armorPlatesRemaining = nextPlates;
+                explosions.spawnExplosion(p.pos.clone(), 3.2, { isSpace: true, colorHex: 0xff8c38 });
+                showToast(`${cap.status.name.toUpperCase()} — ARMOR SECTION SHATTERED (${nextPlates}/3 LEFT)!`, 2.8);
+              }
+
+              // Destructible Command Bridge damage (when hit directly or shields down)
+              if ((hitBridge || (!hadShield && p.weaponKind === 'rail_cannon')) && !cap.status.bridgeDestroyed) {
+                const bridgeDmg = Math.round(p.damage * falloff * weakMult * bossResMult * (hitBridge ? 1.4 : 0.45));
+                cap.status.bridgeHealth = Math.max(0, cap.status.bridgeHealth - bridgeDmg);
+                if (cap.status.bridgeHealth <= 0) {
+                  cap.status.bridgeDestroyed = true;
+                  cap.bridgeMesh.visible = false;
+                  cap.bridgeMesh.getWorldPosition(tmpSubPos);
+                  explosions.spawnExplosion(tmpSubPos.clone(), 4.6, { isSpace: true, colorHex: 0xff5a22 });
+                  recordSubsystemBreakScore(combatScoreState);
+                  showToast(`${cap.status.name.toUpperCase()} — COMMAND BRIDGE DESTROYED! FIREPOWER CRIPPLED!`, 3.6);
                 }
               }
-            }
 
-            if (p.weaponKind === 'rail_cannon') {
-              callbacks.onRailHullImpact?.({
-                worldPos: p.pos.clone(),
+              if (hadShield) {
+                explosions.spawnShieldRipple(
+                  p.pos.clone(),
+                  24,
+                  p.weaponKind === 'emp' ? 0x9b7bff : p.weaponKind === 'rail_cannon' ? 0xd0f4ff : 0x5cc8ff,
+                );
+              }
+              explosions.spawnWeaponImpactDebris(p.pos.clone(), p.weaponKind, {
+                isShield: hadShield,
                 targetClass: 'capital',
-                distanceMeters: p.pos.distanceTo(ship.root.position),
-                directHull: !hadShield,
+                impactDir: p.vel,
+              });
+              callbacks.onWeaponImpact?.({
+                weapon: p.weaponKind,
+                worldPos: p.pos.clone(),
+                isShield: hadShield,
+                targetClass: 'capital',
                 killed: Boolean(res.subsystemDestroyedNow || cap.status.destroyed),
               });
-            }
-            callbacks.onHitConfirm?.(Boolean(res.subsystemDestroyedNow || cap.status.destroyed));
-            if (res.subsystemDestroyedNow) {
-              hitMarkerKill = true;
-              hitMarkerTimer = 0.42;
-              subsystemsDestroyedCount++;
-              recordSubsystemBreakScore(combatScoreState);
-              emitDialogueLine('subsystem_destroyed');
-              getSubsystemWorldPos(cap, res.subsystemDestroyedNow, tmpSubPos);
-              explosions.spawnExplosion(tmpSubPos.clone(), 3.9, { isSpace: true, colorHex: 0xff5a22 });
-              showToast(
-                `${cap.status.name.toUpperCase()} — ${cap.status.subsystems[res.subsystemDestroyedNow].label.toUpperCase()} DESTROYED!`,
-                3.2,
-              );
-              callbacks.onSubsystemDestroyed?.(
-                cap.status.name,
-                res.subsystemDestroyedNow,
-                tmpSubPos.clone(),
-              );
-              const nextIntact = CAPITAL_SUBSYSTEM_KEYS.find((k) => !cap.status.subsystems[k].destroyed);
-              selectedSubsystem = nextIntact ?? null;
-              checkSpaceMissionCompletion();
-            }
-            if (
-              cap.status.destroyed &&
-              !cap.criticalCountdown &&
-              activeBossSm?.bossId !== 'sovereign_extinction'
-            ) {
-              hitMarkerKill = true;
-              hitMarkerTimer = 0.55;
-              cap.destroyedFlashTimer = 3.6;
-              cap.criticalCountdown = createCapitalCriticalCountdown(cap.status.name, cap.status.shipClass);
-              showToast(
-                `${cap.status.name.toUpperCase()} — REACTOR CRITICAL! DETONATION IN 3s — ESCAPE NOW!`,
-                4.0,
-              );
-              callbacks.onCriticalCountdownBeep?.(3);
-              explosions.spawnWeaponImpactDebris(cap.root.position.clone(), 'emp', {
-                isShield: false,
-                targetClass: 'capital',
-                scale: 2.8,
-              });
-            }
+
+              if (p.weaponKind === 'emp') {
+                for (let k = 0; k < enemies.length; k++) {
+                  const escort = enemies[k];
+                  if (!escort.alive) continue;
+                  if (escort.pos.distanceTo(p.pos) <= 48) {
+                    escort.shield = Math.max(0, escort.shield - Math.round(p.damage * 2.2));
+                    escort.empStunTimer = Math.max(escort.empStunTimer, SPACE_WEAPONS.emp.empDisableSec * 0.7);
+                    escort.lastHitAge = 0;
+                    explosions.spawnShieldRipple(escort.pos.clone(), 10, 0x9b7bff);
+                  }
+                }
+              }
+
+              if (p.weaponKind === 'rail_cannon') {
+                callbacks.onRailHullImpact?.({
+                  worldPos: p.pos.clone(),
+                  targetClass: 'capital',
+                  distanceMeters: p.pos.distanceTo(ship.root.position),
+                  directHull: !hadShield,
+                  killed: Boolean(res.subsystemDestroyedNow || cap.status.destroyed),
+                });
+              }
+              callbacks.onHitConfirm?.(Boolean(res.subsystemDestroyedNow || cap.status.destroyed));
+              if (res.subsystemDestroyedNow) {
+                hitMarkerKill = true;
+                hitMarkerTimer = 0.42;
+                subsystemsDestroyedCount++;
+                recordSubsystemBreakScore(combatScoreState);
+                emitDialogueLine('subsystem_destroyed');
+                getSubsystemWorldPos(cap, res.subsystemDestroyedNow, tmpSubPos);
+                explosions.spawnExplosion(tmpSubPos.clone(), 3.9, { isSpace: true, colorHex: 0xff5a22 });
+                showToast(
+                  `${cap.status.name.toUpperCase()} — ${cap.status.subsystems[res.subsystemDestroyedNow].label.toUpperCase()} DESTROYED!`,
+                  3.2,
+                );
+                callbacks.onSubsystemDestroyed?.(
+                  cap.status.name,
+                  res.subsystemDestroyedNow,
+                  tmpSubPos.clone(),
+                );
+                const nextIntact = CAPITAL_SUBSYSTEM_KEYS.find((k) => !cap.status.subsystems[k].destroyed);
+                selectedSubsystem = nextIntact ?? null;
+                checkSpaceMissionCompletion();
+              }
+              if (
+                cap.status.destroyed &&
+                !cap.criticalCountdown &&
+                activeBossSm?.bossId !== 'sovereign_extinction'
+              ) {
+                hitMarkerKill = true;
+                hitMarkerTimer = 0.55;
+                cap.destroyedFlashTimer = 3.6;
+                cap.criticalCountdown = createCapitalCriticalCountdown(cap.status.name, cap.status.shipClass);
+                showToast(
+                  `${cap.status.name.toUpperCase()} — REACTOR CRITICAL! DETONATION IN 3s — ESCAPE NOW!`,
+                  4.0,
+                );
+                callbacks.onCriticalCountdownBeep?.(3);
+                explosions.spawnWeaponImpactDebris(cap.root.position.clone(), 'emp', {
+                  isShield: false,
+                  targetClass: 'capital',
+                  scale: 2.8,
+                });
+              }
             }
           }
         }
@@ -9979,12 +10471,19 @@ export function buildSpaceCombatTheater(
         })),
       };
     },
+    getEncounterDiagnostics: () => buildEncounterDiagnostics(),
     getHudSnapshot: () => {
       const region = SPACE_REGIONS[currentRegionId];
       const shipSpec = getShipSpec();
       const shipPos: [number, number, number] = lastShipRef
         ? [lastShipRef.root.position.x, lastShipRef.root.position.y, lastShipRef.root.position.z]
         : region.worldCenter;
+      let playerHeadingDeg = 0;
+      if (lastShipRef) {
+        const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(lastShipRef.root.quaternion);
+        playerHeadingDeg = Math.round(Math.atan2(fwd.x, -fwd.z) * (180 / Math.PI));
+        if (playerHeadingDeg < 0) playerHeadingDeg += 360;
+      }
       const regionDistancesKm: Record<SpaceRegionId, number> = {
         low_orbit: computeSpaceRegionDistanceKm(shipPos, 'low_orbit'),
         debris_belt: computeSpaceRegionDistanceKm(shipPos, 'debris_belt'),
@@ -9992,24 +10491,34 @@ export function buildSpaceCombatTheater(
         outer_frontier: computeSpaceRegionDistanceKm(shipPos, 'outer_frontier'),
         sovereign_defense_zone: computeSpaceRegionDistanceKm(shipPos, 'sovereign_defense_zone'),
       };
-      const lockedName =
-        selectedSubsystem && activeCapitalShip && !activeCapitalShip.status.destroyed
-          ? `${activeCapitalShip.status.name} · ${activeCapitalShip.status.subsystems[selectedSubsystem].label}`
-          : lockedTarget && lockedTarget.alive
-            ? lockedTarget.name
-            : null;
-      const lockedRole =
-        selectedSubsystem && activeCapitalShip
-          ? 'CAPITAL SUBSYSTEM'
-          : lockedTarget && lockedTarget.alive
-          ? getAnyEnemyRoleConfig(lockedTarget.role).badge
+      const selectedCoreState =
+        selectedHarvesterCoreId && activeBossSm?.bossId === 'void_harvester'
+          ? activeBossSm.harvesterCores.find((c) => c.id === selectedHarvesterCoreId && !c.destroyed) ?? null
           : null;
+      const lockedName =
+        selectedCoreState
+          ? selectedCoreState.label
+          : selectedSubsystem && activeCapitalShip && !activeCapitalShip.status.destroyed
+            ? `${activeCapitalShip.status.name} · ${activeCapitalShip.status.subsystems[selectedSubsystem].label}`
+            : lockedTarget && lockedTarget.alive
+              ? lockedTarget.name
+              : null;
+      const lockedRole =
+        selectedCoreState
+          ? 'ENERGY CORE'
+          : selectedSubsystem && activeCapitalShip
+            ? 'CAPITAL SUBSYSTEM'
+            : lockedTarget && lockedTarget.alive
+              ? getAnyEnemyRoleConfig(lockedTarget.role).badge
+              : null;
       const lockedDist =
-        selectedSubsystem && activeCapitalShip && !activeCapitalShip.status.destroyed && lastShipRef
-          ? Math.round(activeCapitalShip.root.position.distanceTo(lastShipRef.root.position))
-          : lockedTarget && lockedTarget.alive && lastShipRef
-            ? Math.round(lockedTarget.pos.distanceTo(lastShipRef.root.position))
-            : null;
+        selectedCoreState && lastShipRef && getHarvesterCoreWorldPos(selectedCoreState.id, tmpSubPos)
+          ? Math.round(tmpSubPos.distanceTo(lastShipRef.root.position))
+          : selectedSubsystem && activeCapitalShip && !activeCapitalShip.status.destroyed && lastShipRef
+            ? Math.round(activeCapitalShip.root.position.distanceTo(lastShipRef.root.position))
+            : lockedTarget && lockedTarget.alive && lastShipRef
+              ? Math.round(lockedTarget.pos.distanceTo(lastShipRef.root.position))
+              : null;
 
       const zonesClearedCount = latestWaypoints.filter((w) => w.cleared).length;
       const activeZone =
@@ -10026,14 +10535,31 @@ export function buildSpaceCombatTheater(
       const missionObjectiveLabel = missionCompleted
         ? `${activeMissionCode} SECURED — MISSION COMPLETE`
         : extractionActive && !extractionReached
-        ? 'EMERGENCY EXTRACTION OPEN — FLY TO GREEN JUMP RING'
-        : activeBossSm && !activeBossSm.defeated
-        ? `${activeBossSm.bossName.toUpperCase()} · ${activeBossSm.phaseLabel} (${hostilesRemaining} ESCORTS)`
-        : activeCapitalShip && !activeCapitalShip.status.destroyed
-          ? `Target ${activeCapitalShip.status.name} subsystems & clear ${hostilesRemaining} hostiles`
-          : `Clear ${hostilesRemaining} hostile spacecraft across ${region.label}`;
+          ? 'EMERGENCY EXTRACTION OPEN — FLY TO GREEN JUMP RING'
+          : activeBossSm && !activeBossSm.defeated
+            ? `${activeBossSm.bossName.toUpperCase()} · ${activeBossSm.phaseLabel} (${hostilesRemaining} ESCORTS)`
+            : activeCapitalShip && !activeCapitalShip.status.destroyed
+              ? `Target ${activeCapitalShip.status.name} subsystems & clear ${hostilesRemaining} hostiles`
+              : `Clear ${hostilesRemaining} hostile spacecraft across ${region.label}`;
 
       const selectedTargetInfo: SelectedTargetHudInfo | null = (() => {
+        if (selectedCoreState && activeCapitalShip && !activeCapitalShip.status.destroyed) {
+          return {
+            id: `harvester_${selectedCoreState.id}`,
+            name: selectedCoreState.label,
+            classification: 'VOID HARVESTER ENERGY CORE',
+            shipClass: 'medium',
+            threatLevel: 'elite',
+            distanceMeters: lockedDist ?? 0,
+            hullPct: Math.round((selectedCoreState.hp / Math.max(1, selectedCoreState.maxHp)) * 100),
+            shieldPct: 0,
+            hasShields: false,
+            lockProgress,
+            isLocked: lockProgress >= 0.99,
+            isOccluded: false,
+            isCapital: false,
+          };
+        }
         if (selectedSubsystem && activeCapitalShip && !activeCapitalShip.status.destroyed) {
           const cap = activeCapitalShip;
           const activeSubs = Object.values(cap.status.subsystems).filter((s) => !s.destroyed).length;
@@ -10158,6 +10684,8 @@ export function buildSpaceCombatTheater(
               timeToImpactSec: solidProximityWarningState.timeToImpactSec,
             }
             : null,
+        playerWorldPos: shipPos,
+        playerHeadingDeg,
         radarBlips: latestRadarBlips,
         enemyHealthMarkers: latestEnemyHealthMarkers,
         targetMarkers: latestTargetMarkers,
@@ -10290,70 +10818,72 @@ export function buildSpaceCombatTheater(
         missileLockReady:
           lockProgress >= (WEAPON_BALLISTICS.missile.missileMinLockProgress ?? 0.92) &&
           (Boolean(lockedTarget && lockedTarget.alive) ||
+            Boolean(selectedHarvesterCoreId && activeCapitalShip && !activeCapitalShip.status.destroyed) ||
             Boolean(selectedSubsystem && activeCapitalShip && !activeCapitalShip.status.destroyed)),
         campaignTrack: activeExtLevel ? 'extinction' : 'original',
         extinctionBoss: activeBossSm
           ? {
-              bossId: activeBossSm.bossId,
-              bossKind: activeBossSm.bossKind,
-              name: activeBossSm.bossName,
-              phase: activeBossSm.phase,
-              phaseLabel: activeBossSm.phaseLabel,
-              hp: Math.round(activeBossSm.hp),
-              maxHp: activeBossSm.maxHp,
-              hpPct: Math.max(0, Math.round((activeBossSm.hp / Math.max(1, activeBossSm.maxHp)) * 100)),
-              shield: Math.round(activeBossSm.shield),
-              maxShield: activeBossSm.maxShield,
-              shieldPct:
-                activeBossSm.maxShield > 0
-                  ? Math.max(0, Math.round((activeBossSm.shield / activeBossSm.maxShield) * 100))
-                  : 0,
-              mainHullInvulnerable: activeBossSm.mainHullInvulnerable,
-              invulnerableReason: activeBossSm.invulnerableReason,
-              telegraphActive: activeBossSm.telegraphActive,
-              telegraphLabel: activeBossSm.telegraphLabel,
-              telegraphRemainingSec: Number(activeBossSm.telegraphRemainingSec.toFixed(1)),
-              cores:
-                activeBossSm.harvesterCores.length > 0
-                  ? activeBossSm.harvesterCores.map((c) => ({
-                      id: c.id,
-                      label: c.label,
-                      hpPct: Math.max(0, Math.round((c.hp / Math.max(1, c.maxHp)) * 100)),
-                      destroyed: c.destroyed,
-                    }))
-                  : undefined,
-              meltdownStep: activeBossSm.meltdownStep,
-              meltdownActive: activeBossSm.meltdownActive,
-            }
+            bossId: activeBossSm.bossId,
+            bossKind: activeBossSm.bossKind,
+            name: activeBossSm.bossName,
+            phase: activeBossSm.phase,
+            phaseLabel: activeBossSm.phaseLabel,
+            hp: Math.round(activeBossSm.hp),
+            maxHp: activeBossSm.maxHp,
+            hpPct: Math.max(0, Math.round((activeBossSm.hp / Math.max(1, activeBossSm.maxHp)) * 100)),
+            shield: Math.round(activeBossSm.shield),
+            maxShield: activeBossSm.maxShield,
+            shieldPct:
+              activeBossSm.maxShield > 0
+                ? Math.max(0, Math.round((activeBossSm.shield / activeBossSm.maxShield) * 100))
+                : 0,
+            mainHullInvulnerable: activeBossSm.mainHullInvulnerable,
+            invulnerableReason: activeBossSm.invulnerableReason,
+            telegraphActive: activeBossSm.telegraphActive,
+            telegraphLabel: activeBossSm.telegraphLabel,
+            telegraphRemainingSec: Number(activeBossSm.telegraphRemainingSec.toFixed(1)),
+            cores:
+              activeBossSm.harvesterCores.length > 0
+                ? activeBossSm.harvesterCores.map((c) => ({
+                  id: c.id,
+                  label: c.label,
+                  hpPct: Math.max(0, Math.round((c.hp / Math.max(1, c.maxHp)) * 100)),
+                  destroyed: c.destroyed,
+                }))
+                : undefined,
+            meltdownStep: activeBossSm.meltdownStep,
+            meltdownActive: activeBossSm.meltdownActive,
+          }
           : null,
         ewInterference: ewInterferenceState.ewActive
           ? {
-              active: true,
-              activePulseCount: ewInterferenceState.activePulseCount,
-              lockSpeedMultiplier: ewInterferenceState.lockSpeedMultiplier,
-            }
+            active: true,
+            activePulseCount: ewInterferenceState.activePulseCount,
+            lockSpeedMultiplier: ewInterferenceState.lockSpeedMultiplier,
+          }
           : null,
         battleStage: battleDirector
           ? {
-              stageNumber: battleDirector.currentStageIndex + 1,
-              totalStages: battleDirector.totalStages,
-              label:
-                battleDirector.stages[battleDirector.currentStageIndex]?.label ?? 'STAGE ACTIVE',
-            }
+            stageNumber: battleDirector.currentStageIndex + 1,
+            totalStages: battleDirector.totalStages,
+            label:
+              battleDirector.stages[battleDirector.currentStageIndex]?.label ?? 'STAGE ACTIVE',
+          }
           : null,
         extractionState: activeExtLevel?.extractionRequired
           ? {
-              required: true,
-              active: extractionActive,
-              distanceMeters:
-                extractionActive && lastShipRef
-                  ? Math.round(lastShipRef.root.position.distanceTo(extractionPos))
-                  : null,
-              reached: extractionReached,
-            }
+            required: true,
+            active: extractionActive,
+            distanceMeters:
+              extractionActive && lastShipRef
+                ? Math.round(lastShipRef.root.position.distanceTo(extractionPos))
+                : null,
+            reached: extractionReached,
+          }
           : null,
         activeExtinctionEvents: battleDirector ? battleDirector.activeEvents : [],
         orbitalPylonsRemaining: orbitalPylons.filter((p) => !p.destroyed).length,
+        encounterDiagnostics: buildEncounterDiagnostics(),
       };
     },
     update,

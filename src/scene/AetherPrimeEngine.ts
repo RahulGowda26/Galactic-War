@@ -152,7 +152,7 @@ export type EngineMode =
   | 'paused'
   | 'ending';
 
-export type WarMapTabId = 'map' | 'hangar';
+export type WarMapTabId = 'tactical_map' | 'map' | 'hangar';
 
 export interface EngineHudSnapshot {
   mode: EngineMode;
@@ -915,7 +915,8 @@ export class AetherPrimeEngine {
         this.selectShipClass(shipId, true);
         this.valkyrie.updateVisuals(0.016, this.elapsed, 0, 0);
         if (!this.debugCameraOverride) {
-          this.valkyrie.updateCamera(this.camera, 0.016, false, false, undefined, true);
+          this.valkyrie.resetCamera?.();
+    this.valkyrie.updateCamera(this.camera, 0.016, false, false, undefined, true);
         }
         this.renderOneFrame();
         this.pushHudSnapshot(true);
@@ -928,7 +929,8 @@ export class AetherPrimeEngine {
         this.debugCameraOverride = false;
         this.setSpaceCameraMode(mode);
         this.valkyrie.updateVisuals(0.016, this.elapsed, 0, 0);
-        this.valkyrie.updateCamera(this.camera, 0.016, false, false, undefined, true);
+        this.valkyrie.resetCamera?.();
+    this.valkyrie.updateCamera(this.camera, 0.016, false, false, undefined, true);
         this.renderOneFrame();
         this.pushHudSnapshot(true);
       },
@@ -1097,7 +1099,8 @@ export class AetherPrimeEngine {
       },
       clearDebugCamera: () => {
         this.debugCameraOverride = false;
-        this.valkyrie.updateCamera(this.camera, 0.016, false, false, undefined, true);
+        this.valkyrie.resetCamera?.();
+    this.valkyrie.updateCamera(this.camera, 0.016, false, false, undefined, true);
         this.renderOneFrame();
         this.pushHudSnapshot(true);
       },
@@ -1211,7 +1214,8 @@ export class AetherPrimeEngine {
         this.debugCameraOverride = false;
         if (this.mode !== 'space') this.enterSpaceCombatDirect();
         const ok = this.spaceCombat.stageCombatScenario(this.camera, this.valkyrie, scenario);
-        this.valkyrie.updateCamera(this.camera, 0.016, false, false, undefined, true);
+        this.valkyrie.resetCamera?.();
+    this.valkyrie.updateCamera(this.camera, 0.016, false, false, undefined, true);
         this.spaceCombat.update(0.03, this.elapsed + 0.03, this.valkyrie, this.camera, true);
         this.renderOneFrame();
         this.pushHudSnapshot(true);
@@ -1263,7 +1267,8 @@ export class AetherPrimeEngine {
           for (let i = 0; i < steps; i++) {
             this.explosions.update(stepDt);
           }
-          this.valkyrie.updateCamera(this.camera, 0.016, false, false, undefined, true);
+          this.valkyrie.resetCamera?.();
+    this.valkyrie.updateCamera(this.camera, 0.016, false, false, undefined, true);
           this.renderOneFrame();
           this.pushHudSnapshot(true);
         }
@@ -1759,6 +1764,8 @@ export class AetherPrimeEngine {
     this.valkyrie.setViewMode(this.preferredSpaceViewMode);
     this.valkyrie.setExteriorShowcaseOverride(false);
     this.spaceCombat.enterCombat(this.valkyrie, level.spaceRegionId, mission, level);
+    this.valkyrie.resetCamera?.();
+    this.valkyrie.resetCamera?.();
     this.valkyrie.updateCamera(this.camera, 0.016, false, false, undefined, true);
     this.combatFeed.push(
       this.elapsed,
@@ -1797,6 +1804,8 @@ export class AetherPrimeEngine {
     this.valkyrie.setViewMode(this.preferredSpaceViewMode);
     this.valkyrie.setExteriorShowcaseOverride(false);
     this.spaceCombat.enterCombat(this.valkyrie, mission.spaceRegionId, mission, null);
+    this.valkyrie.resetCamera?.();
+    this.valkyrie.resetCamera?.();
     this.valkyrie.updateCamera(this.camera, 0.016, false, false, undefined, true);
     this.combatFeed.push(
       this.elapsed,
@@ -1820,6 +1829,8 @@ export class AetherPrimeEngine {
       ? this.activeLevel.spaceRegionId
       : this.activeMission.spaceRegionId;
     this.spaceCombat.enterCombat(this.valkyrie, targetRegion, this.activeMission, this.activeLevel);
+    this.valkyrie.resetCamera?.();
+    this.valkyrie.resetCamera?.();
     this.valkyrie.updateCamera(this.camera, 0.016, false, false, undefined, true);
     this.pushHudSnapshot(true);
   }
@@ -2010,6 +2021,7 @@ export class AetherPrimeEngine {
     } else {
       this.spaceCombat.travelToRegion(regionId, this.valkyrie, undefined, true);
     }
+    this.valkyrie.resetCamera?.();
     this.valkyrie.updateCamera(this.camera, 0.016, false, false, undefined, true);
   }
 
@@ -2023,6 +2035,7 @@ export class AetherPrimeEngine {
       this.mode = 'space';
     }
     this.spaceCombat.travelToRegion(regionId, this.valkyrie, undefined, true);
+    this.valkyrie.resetCamera?.();
     this.valkyrie.updateCamera(this.camera, 0.016, false, false, undefined, true);
     this.pushHudSnapshot(true);
   }
@@ -2158,9 +2171,9 @@ export class AetherPrimeEngine {
         ? partial.aimAssistMode
         : partial.gentleAimAssist !== undefined
           ? partial.gentleAimAssist
-            ? 'subtle'
+            ? 'auto'
             : 'off'
-          : prev.aimAssistMode ?? (prev.gentleAimAssist ? 'subtle' : 'off');
+          : prev.aimAssistMode ?? (prev.gentleAimAssist ? 'auto' : 'off');
     const next: FlightControlSettings = {
       ...prev,
       ...partial,
@@ -2486,7 +2499,7 @@ export class AetherPrimeEngine {
       if (e.code === 'Digit5') this.selectSpaceWeapon('rail_cannon');
       if (e.code === 'KeyM') {
         this.prePauseMode = 'space';
-        this.openWarMap('map');
+        this.openWarMap('tactical_map');
       }
     }
   }
@@ -2918,6 +2931,8 @@ export class AetherPrimeEngine {
           if (stepRes.completedNow) {
             this.hyperspacePendingMission = null;
             this.hyperspacePendingLevel = null;
+            this.valkyrie.resetCamera?.();
+            this.valkyrie.updateCamera(this.camera, 0.016, false, false, undefined, true);
             this.camera.fov = this.valkyrie.getViewMode() === 'cockpit' ? 68 : 60;
             this.camera.updateProjectionMatrix();
             this.pushHudSnapshot(true);

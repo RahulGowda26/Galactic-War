@@ -93,6 +93,7 @@ export default function App() {
           onExchangeCreditsForHangarKit={() =>
             engineRef.current?.exchangeCreditsForHangarKit()
           }
+          onIssueWingmanCommand={(cmd) => engineRef.current?.issueWingmanCommand(cmd)}
         />
       )}
 

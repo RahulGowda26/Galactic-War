@@ -1,6 +1,6 @@
 import type { SpaceWeaponId } from './spacePhysics';
 
-export type AimAssistMode = 'off' | 'subtle' | 'standard';
+export type AimAssistMode = 'off' | 'subtle' | 'standard' | 'auto';
 
 export interface Vec3Like {
   x: number;
@@ -58,8 +58,8 @@ export const WEAPON_BALLISTICS: Record<SpaceWeaponId, WeaponBallisticProfile> = 
     consecutiveHitBonusStep: 0.06,
     consecutiveHitBonusCap: 0.3,
     weakPointMultiplier: 1.05,
-    maxAssistDeg: { off: 0, subtle: 1.35, standard: 2.4 },
-    assistBlend: { off: 0, subtle: 0.32, standard: 0.48 },
+    maxAssistDeg: { off: 0, subtle: 1.35, standard: 2.4, auto: 9.5 },
+    assistBlend: { off: 0, subtle: 0.32, standard: 0.48, auto: 0.92 },
     requiresTargetLock: false,
     hudRangeTag: '520M',
   },
@@ -73,8 +73,8 @@ export const WEAPON_BALLISTICS: Record<SpaceWeaponId, WeaponBallisticProfile> = 
     consecutiveHitBonusStep: 0.04,
     consecutiveHitBonusCap: 0.16,
     weakPointMultiplier: 1.15,
-    maxAssistDeg: { off: 0, subtle: 1.1, standard: 2.0 },
-    assistBlend: { off: 0, subtle: 0.28, standard: 0.42 },
+    maxAssistDeg: { off: 0, subtle: 1.1, standard: 2.0, auto: 8.5 },
+    assistBlend: { off: 0, subtle: 0.28, standard: 0.42, auto: 0.9 },
     requiresTargetLock: false,
     hudRangeTag: '460M',
   },
@@ -88,8 +88,8 @@ export const WEAPON_BALLISTICS: Record<SpaceWeaponId, WeaponBallisticProfile> = 
     consecutiveHitBonusStep: 0,
     consecutiveHitBonusCap: 0,
     weakPointMultiplier: 1.25,
-    maxAssistDeg: { off: 0, subtle: 0, standard: 0 },
-    assistBlend: { off: 0, subtle: 0, standard: 0 },
+    maxAssistDeg: { off: 0, subtle: 0, standard: 0, auto: 0 },
+    assistBlend: { off: 0, subtle: 0, standard: 0, auto: 0 },
     requiresTargetLock: true,
     missileMinLockProgress: 0.92,
     missileSeekerConeCos: 0.78,
@@ -108,8 +108,8 @@ export const WEAPON_BALLISTICS: Record<SpaceWeaponId, WeaponBallisticProfile> = 
     consecutiveHitBonusStep: 0.03,
     consecutiveHitBonusCap: 0.12,
     weakPointMultiplier: 1.2,
-    maxAssistDeg: { off: 0, subtle: 1.15, standard: 2.1 },
-    assistBlend: { off: 0, subtle: 0.28, standard: 0.42 },
+    maxAssistDeg: { off: 0, subtle: 1.15, standard: 2.1, auto: 8.8 },
+    assistBlend: { off: 0, subtle: 0.28, standard: 0.42, auto: 0.9 },
     requiresTargetLock: false,
     hudRangeTag: '440M',
   },
@@ -123,9 +123,9 @@ export const WEAPON_BALLISTICS: Record<SpaceWeaponId, WeaponBallisticProfile> = 
     consecutiveHitBonusStep: 0.05,
     consecutiveHitBonusCap: 0.2,
     weakPointMultiplier: 1.55,
-    // Rail Cannon demands genuine precision — zero assist on off/subtle, hairline 0.45° max on standard
-    maxAssistDeg: { off: 0, subtle: 0, standard: 0.45 },
-    assistBlend: { off: 0, subtle: 0, standard: 0.25 },
+    // Precise/Subtle require strict aim; Auto assists beginners cleanly on targets near crosshair
+    maxAssistDeg: { off: 0, subtle: 0, standard: 0.45, auto: 4.5 },
+    assistBlend: { off: 0, subtle: 0, standard: 0.25, auto: 0.72 },
     requiresTargetLock: false,
     hudRangeTag: '1050M',
   },
@@ -148,9 +148,10 @@ export const CALIBRATED_HIT_RADII = {
 } as const;
 
 export function getAimAssistLabel(mode: AimAssistMode): string {
-  if (mode === 'off') return 'OFF';
+  if (mode === 'off') return 'PRECISE';
   if (mode === 'subtle') return 'SUBTLE';
-  return 'STANDARD';
+  if (mode === 'standard') return 'STANDARD';
+  return 'AUTO (DEFAULT)';
 }
 
 export function normalizeVec3(v: Vec3Like): Vec3Like {
@@ -266,6 +267,101 @@ export function computeAimDirectionWithAssist(input: AimAssistInput): AimAssistR
     dir: blended,
     assisted: true,
     angularOffsetDeg: Number(angleDeg.toFixed(2)),
+  };
+}
+
+export interface AutoAimCandidate {
+  id: string;
+  pos: Vec3Like;
+  vel: Vec3Like;
+  alive: boolean;
+}
+
+export interface AutoAimTargetSelectionInput {
+  shooterPos: Vec3Like;
+  shooterForward: Vec3Like;
+  weapon: SpaceWeaponId;
+  candidates: readonly AutoAimCandidate[];
+  maxAngleDeg?: number;
+}
+
+export interface AutoAimTargetSelectionResult {
+  target: AutoAimCandidate;
+  leadPoint: Vec3Like;
+  distanceMeters: number;
+  angleDeg: number;
+}
+
+/**
+ * Beginner Auto Aim candidate selection:
+ * 1. Filters invalid/dead/behind-player targets.
+ * 2. Evaluates screen-space angular proximity to the player's reticle (rather than world distance).
+ * 3. Predicts moving target lead position based on actual weapon projectile velocity.
+ * 4. Smoothly respects weapon effective/max range limits and assistance cone.
+ */
+export function findBestAutoAimTarget(
+  input: AutoAimTargetSelectionInput,
+): AutoAimTargetSelectionResult | null {
+  const profile = WEAPON_BALLISTICS[input.weapon];
+  const maxRange = profile.maxRangeMeters;
+  const maxAngle = input.maxAngleDeg ?? Math.max(16, (profile.maxAssistDeg.auto ?? 9.5) * 1.8);
+  const fwd = normalizeVec3(input.shooterForward);
+
+  let bestCandidate: AutoAimCandidate | null = null;
+  let bestScore = Infinity;
+  let bestDistance = 0;
+  let bestAngle = 0;
+  let bestLeadPoint: Vec3Like = { x: 0, y: 0, z: 0 };
+
+  for (let i = 0; i < input.candidates.length; i++) {
+    const c = input.candidates[i];
+    if (!c.alive) continue;
+
+    const dx = c.pos.x - input.shooterPos.x;
+    const dy = c.pos.y - input.shooterPos.y;
+    const dz = c.pos.z - input.shooterPos.z;
+    const dist = Math.hypot(dx, dy, dz);
+
+    if (dist < 10 || dist > maxRange) continue;
+
+    const dirX = dx / dist;
+    const dirY = dy / dist;
+    const dirZ = dz / dist;
+
+    const cosAngle = Math.max(-1, Math.min(1, fwd.x * dirX + fwd.y * dirY + fwd.z * dirZ));
+    if (cosAngle <= 0.05) continue; // Behind shooter or perpendicular (> 87°)
+
+    const angleDeg = (Math.acos(cosAngle) * 180) / Math.PI;
+    if (angleDeg > maxAngle) continue;
+
+    // Moving target predictive lead point
+    const projectileSpeed = profile.projectileSpeed;
+    const tFlight = projectileSpeed > 0 ? dist / projectileSpeed : 0;
+    const leadPoint: Vec3Like = {
+      x: c.pos.x + c.vel.x * tFlight * 0.92,
+      y: c.pos.y + c.vel.y * tFlight * 0.92,
+      z: c.pos.z + c.vel.z * tFlight * 0.92,
+    };
+
+    // Strongly prioritize reticle angular proximity over sheer distance
+    const score = angleDeg * 1.25 + (dist / maxRange) * 1.5;
+
+    if (score < bestScore) {
+      bestScore = score;
+      bestCandidate = c;
+      bestDistance = dist;
+      bestAngle = angleDeg;
+      bestLeadPoint = leadPoint;
+    }
+  }
+
+  if (!bestCandidate) return null;
+
+  return {
+    target: bestCandidate,
+    leadPoint: bestLeadPoint,
+    distanceMeters: bestDistance,
+    angleDeg: bestAngle,
   };
 }
 

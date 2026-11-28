@@ -265,17 +265,9 @@ test('All six Extinction boss levels require Stage 1 clear before spawning Boss 
     });
     assert.equal(hold.advancedToStage, null);
 
-    // Wait >= 0.4s and clear Stage 1 hostiles -> deterministic Stage 2 Boss Arrival triggers once
-    bd = stepBattleDirector(hold.state, {
+    // Wait >= 0.4s with aliveHostiles = 0 -> deterministic Stage 2 Boss Arrival triggers once
+    const enterBoss = stepBattleDirector(hold.state, {
       dt: 0.25,
-      aliveHostiles: 0,
-      bossPhase: 0,
-      bossDefeated: false,
-      survivalElapsedMet: false,
-      extractionReached: false,
-    }).state;
-    const enterBoss = stepBattleDirector(bd, {
-      dt: 0.1,
       aliveHostiles: 0,
       bossPhase: 0,
       bossDefeated: false,

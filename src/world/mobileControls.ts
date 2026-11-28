@@ -64,7 +64,7 @@ export const DEFAULT_MOBILE_CONTROL_SETTINGS: MobileControlSettings = {
   cameraSensitivity: 1.0,
   targetTrackingAssist: true,
   gentleAimAssist: true,
-  aimAssistMode: 'subtle',
+  aimAssistMode: 'auto',
   autoRollStabilize: true,
   flightAssist: true,
   invertFlightY: false,
@@ -347,11 +347,12 @@ export function deserializeMobileSettings(raw: string | null): MobileControlSett
     const parsedAimAssist =
       parsed.aimAssistMode === 'off' ||
       parsed.aimAssistMode === 'subtle' ||
-      parsed.aimAssistMode === 'standard'
+      parsed.aimAssistMode === 'standard' ||
+      parsed.aimAssistMode === 'auto'
         ? parsed.aimAssistMode
         : parsed.gentleAimAssist === false
           ? 'off'
-          : 'subtle';
+          : 'auto';
     return {
       ...DEFAULT_MOBILE_CONTROL_SETTINGS,
       ...parsed,
