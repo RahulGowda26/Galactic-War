@@ -38,6 +38,26 @@ A high-performance, cinematic 3D space combat simulator and campaign game built 
 
 ---
 
+## 💥 Best Gameplay Moments & Combat Action
+
+### 1. Capital Dreadnought Assault & Subsystem Detonation
+*Engaging heavily armored Sovereign dreadnoughts in close-quarters attack runs. Crippling shield relays and command bridge structures amidst anti-fighter flak.*
+![Dreadnought Assault](docs/screenshots/moment_capital_assault.png)
+
+### 2. High-Speed Kinetic Dogfight & Shield Impact
+*Pursuit combat with rapid-fire Pulse Cannons, consecutive hit multipliers, and dynamic plasma shield ripple effects.*
+![Dogfight Action](docs/screenshots/moment_dogfight_action.png)
+
+### 3. Alien Construct Encounter — The Void Harvester
+*Approaching the colossal Void Harvester construct featuring counter-rotating magnetic rings and destructible glowing energy cores.*
+![Void Harvester Encounter](docs/screenshots/moment_void_harvester.png)
+
+### 4. Dense Asteroid Belt Slalom & Boost Evasion
+*Threading through massive solid asteroid fields at afterburner speeds with active proximity collision telemetry.*
+![Asteroid Slalom](docs/screenshots/moment_asteroid_slalom.png)
+
+---
+
 ## 🚀 Key Features
 
 ### 1. Advanced 3D Flight Camera & Centering
