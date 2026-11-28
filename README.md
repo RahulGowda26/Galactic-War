@@ -6,54 +6,59 @@
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?style=for-the-badge&logo=typescript&logoColor=white)
 ![Tests](https://img.shields.io/badge/Tests-128%20Passing-brightgreen?style=for-the-badge)
 
-A high-performance, cinematic 3D space combat simulator and campaign game built with **Three.js**, **React**, and **TypeScript**. Engage in intense dogfights across 80km space theaters, battle multi-phase capital dreadnoughts, command allied wingmen, and navigate using military-grade tactical instruments.
+A high-performance, cinematic 3D space combat simulator and campaign game built with **Three.js**, **React**, and **TypeScript**. Engage in dogfights across 80km space theaters, battle multi-phase capital dreadnoughts, command allied wingmen, and navigate using military-grade tactical instruments.
 
 ---
 
-## 📸 Screenshots & Gameplay Overview
+## 📸 In-Game Screenshots & Tactical Systems
 
-### Main Title Screen
+### Main Title Screen & Campaign Selection
+*Cinematic orbital vantage above planet Aether Prime with direct deployment into the Standard Campaign (31 Levels) or the extreme Extinction Campaign (10 Operations).*
 ![Main Title Screen](docs/screenshots/title_screen.png)
 
 ### Flight Combat Perspective & Tactical HUD
-*Mathematically centered lower-third flight view ($X_{\text{ndc}} \equiv 0.000$) with military-grade dark glass tactical mini-radar, elevation stems, and real-time weapon telemetry.*
+*Mathematically centered lower-third flight view (horizontal offset strictly zero) with dark glass tactical mini-radar, relative elevation stems, and real-time weapon telemetry.*
 ![Combat Flight Perspective](docs/screenshots/combat_flight_view.png)
 
-### Full 2D Tactical Theater Command Map (`[M]`)
-*Interactive 2D tactical theater map with pan/zoom ($25\%\text{--}450\%$), contact filtering, live target dossiers, and wingman flight commands.*
+### Fleet Hangar & Starfighter Customization
+*Fleet hangar interface with 3D starfighter inspection, ship class selection, performance statistics, modular upgrades, custom liveries, and pilot ranks.*
+![Fleet Hangar](docs/screenshots/fleet_hangar.png)
+
+### Interactive 2D Tactical Theater Map (`[M]`)
+*Dedicated full-screen tactical theater interface featuring pan and zoom (25% to 450%), contact categorization, live target dossiers, and wingman flight orders.*
 ![Tactical Theater Map](docs/screenshots/tactical_theater_map.png)
 
-### Extinction Campaign — Major Boss Encounter
-*Live telemetry tracking of capital-class dreadnoughts and mini-bosses (e.g. The Executioner, Void Harvester) with alert rings and shield/hull breakdown.*
+### Extinction Campaign — Major Boss Combat
+*High-stakes combat against legendary boss aces and capital-class flagships (e.g. The Executioner, Void Harvester) with alert rings and shield/hull breakdown.*
 ![Extinction Boss Encounter](docs/screenshots/extinction_boss_encounter.png)
 
-### Fleet Hangar & Ship Customization
-*Unlock, upgrade, and customize five distinct starfighter classes with weapon loadouts and hull livery.*
-![Fleet Hangar](docs/screenshots/fleet_hangar.png)
+### Strategic Operations & Sector Navigation Map
+*Galactic command theater spanning 5 planetary sectors, 10 operations, and 31 curated combat levels with orbital deployment staging.*
+![Campaign Operations Map](docs/screenshots/campaign_operations_map.png)
 
 ---
 
 ## 🚀 Key Features
 
 ### 1. Advanced 3D Flight Camera & Centering
-- **Quaternion-Anchored Tracking**: Camera position and look-at target share a unified smoothed orientation (`smoothCamQuat`), guaranteeing zero horizontal offset ($X_{\text{ndc}} = 0.000$) across aggressive yaw, pitch, roll, and lateral strafe maneuvers.
-- **Cinematic Lower-Third Framing**: Vertically offset ($Y_{\text{ndc}} \approx -0.238$) to preserve clear reticle sightlines and forward horizon visibility.
-- **Dynamic Flight Cam Effects**: Procedural camera bank, boost field-of-view flare, supercruise distortion, and anti-clipping obstacle avoidance.
+- **Quaternion-Anchored Tracking**: Camera position and look-at target share a unified smoothed orientation (`smoothCamQuat`), guaranteeing zero horizontal offset (`X_ndc = 0.000`) across aggressive yaw, pitch, roll, and lateral strafe maneuvers.
+- **Cinematic Lower-Third Framing**: Vertically offset (`Y_ndc ≈ -0.238`) to preserve clear reticle sightlines and forward horizon visibility.
+- **Dynamic Flight Cam Effects**: Procedural camera banking, afterburner boost FOV flare, supercruise distortion, and anti-clipping obstacle avoidance.
 
 ### 2. Multi-Pass Solid Space Physics
-- **Solid Asteroids & Debris**: Swept bounding geometry accounting for non-uniform 3D mesh scaling and rotation—no more passing through asteroids or wreckage.
+- **Solid Asteroids & Debris**: Swept bounding geometry accounting for non-uniform 3D mesh scaling and rotation—no passing through asteroids or wreckage.
 - **Solid Capital Ships & Mothership**: Compound oriented bounding spheres covering dreadnought hulls, hangars, bridge spires, and allied carrier superstructures.
 - **Starfighter Collision & Ramming Physics**: High-speed physical collisions between player and hostile starfighters with momentum transfer, shield deflection, and zone-based ram damage.
 
 ### 3. Tactical Radar & 2D Theater Command Map
 - **Military-Grade Mini-Radar HUD**:
-  - Aerospace dark-glass styling with outer cardinal compass ticks ($\text{N}, \text{E}, \text{S}, \text{W}$).
-  - Hairline range rings ($33\%, 66\%, 100\%$) and $60^\circ$ forward sensor cone.
+  - Aerospace dark-glass styling with outer cardinal compass ticks (N, E, S, W).
+  - Hairline range rings (33%, 66%, 100%) and 60° forward sensor cone.
   - Altitude elevation stems indicating relative vertical displacement.
   - Distinct tactical icons for fighters, interceptors, bombers, aces, capital warships, friendly wingmen, and bosses.
 - **Interactive Tactical Theater Map (`[M]`)**:
-  - Covers expansive $40\,\text{km} \times 40\,\text{km}$ combat sectors.
-  - Smooth drag-to-pan, mouse wheel zoom ($25\%$ to $450\%$), and `[C]` key to snap focus back onto the player ship.
+  - Covers expansive 40 km × 40 km combat sectors.
+  - Smooth drag-to-pan, mouse wheel zoom (25% to 450%), and `[C]` key to snap focus back onto the player ship.
   - Contact filters: `[ALL]`, `[HOSTILES]`, `[ALLIES]`, `[WAYPOINTS]`, `[HAZARDS]`.
   - Target Dossier: Distance, aviation bearing, relative elevation, shield/armor bars, and subsystem status.
   - Wingman Command Shortcuts: `F1` (Attack), `F2` (Defend), `F3` (Cover), `F4` (Regroup).
